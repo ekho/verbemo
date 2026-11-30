@@ -352,10 +352,10 @@ existing `call_integrations.ktalk.enabled` flag (default `false`). It enables ca
 detection and separate audio tracks for each participant, including your own
 outgoing track. `call_integrations.ktalk.space_url` (default empty) is the exact
 `https://SPACE.ktalk.ru` origin. Direct audio requires an explicitly enabled
-loopback diagnostic (CDP) port **9333**. Verbemo does not open the port or restart
-KTalk. `call_integrations.ktalk.accessibility` (default `true`) permits call
+loopback diagnostic (CDP) port **9333**. Launch or restart KTalk from integration settings after leaving any meeting.
+Enable `call_integrations.ktalk.launch_on_start` to launch a closed KTalk with Verbemo. `call_integrations.ktalk.accessibility` (default `true`) permits call
 observation through existing Accessibility permission; it cannot supply audio.
-These three settings take effect after restarting Verbemo.
+Observation settings apply immediately. The startup option applies when Verbemo launches.
 
 Direct mode captures KTalk's existing tracks without starting Verbemo's microphone
 or system-audio capture. Your track follows mute in KTalk; mute means silence,
