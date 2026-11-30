@@ -110,6 +110,154 @@ struct CallIntegrationRecordingTests {
         #expect(controller.notice == nil)
     }
 
+    @Test(arguments: [true, false])
+    func activeRecordingMovesToTheNextRoom(reusedWindow: Bool) {
+        let now = Date()
+        var settings = Config.AutoRecordSettings()
+        settings.calendar = false
+        var reading = observation(date: now, id: "window-A")
+        reading.source = .accessibility
+        if reusedWindow { reading.call?.url = URL(string: "https://example.ktalk.ru/a") }
+        var session: FakeAutoSession? = FakeAutoSession(startedAt: now, trigger: .micActivity)
+        session?.integrationCall = reading
+        let controller = AutoRecordController(settings: settings, calendar: nil, loadSettings: { settings },
+            now: { now }, callObservations: { [reading] })
+        controller.currentSession = { session }
+        var stops: [String] = []
+        var starts: [CallObservation?] = []
+        controller.stopRecording = { stops.append($0); session = nil }
+        controller.startRecording = { _, context in starts.append(context.callObservation); return true }
+
+        controller.observeCallBoundary([reading])
+        var unknown = reading
+        unknown.participation = .unknown
+        controller.observeCallBoundary([unknown])
+        controller.observeCallBoundary([reading])
+        #expect(stops.isEmpty)
+
+        if reusedWindow {
+            reading.call?.url = URL(string: "https://example.ktalk.ru/b")
+        } else {
+            var idle = reading
+            idle.participation = .idle
+            controller.observeCallBoundary([idle])
+        }
+        controller.observeCallBoundary([reading])
+        controller.observeCallBoundary([reading])
+        #expect(stops == ["call-changed"])
+        #expect(starts.isEmpty)
+        controller.resumeAfterCallChange()
+        controller.resumeAfterCallChange()
+        #expect(starts == [reading])
+    }
+
+    @Test func reconnectAndSourceChangesKeepRecordingUntilAnotherRoomIsConfirmed() {
+        let now = Date()
+        let settings = Config.AutoRecordSettings()
+        var reading = observation(date: now, id: "conference")
+        reading.call?.url = URL(string: "https://example.ktalk.ru/a")
+        let session = FakeAutoSession(startedAt: now, trigger: .micActivity)
+        session.integrationCall = reading
+        let controller = AutoRecordController(settings: settings, calendar: nil, loadSettings: { settings },
+            now: { now }, callObservations: { [reading] })
+        controller.currentSession = { session }
+        var stops: [String] = []
+        controller.stopRecording = { stops.append($0) }
+        controller.observeCallBoundary([reading])
+        reading.participation = .idle
+        controller.observeCallBoundary([reading])
+        reading.participation = .inCall
+        reading.source = .accessibility
+        reading.call?.id = "replacement-window"
+        reading.call?.url = nil
+        controller.observeCallBoundary([reading])
+        reading.call?.url = URL(string: "ktalk://example.ktalk.ru/a")
+        controller.observeCallBoundary([reading])
+        reading.call?.url = URL(string: "ktalk://example.ktalk.ru/b")
+        reading.observedAt = now.addingTimeInterval(-10)
+        controller.observeCallBoundary([reading])
+        #expect(stops.isEmpty)
+        reading.observedAt = now
+        controller.observeCallBoundary([reading])
+        #expect(stops == ["call-changed"])
+    }
+
+    @Test func switchingObservationSourcesKeepsDetectingRoomChangesWithoutAddresses() {
+        let now = Date()
+        var reading = observation(date: now, id: "conference")
+        let session = FakeAutoSession(startedAt: now, trigger: .micActivity)
+        session.integrationCall = reading
+        let controller = AutoRecordController(settings: .init(), calendar: nil, now: { now })
+        controller.currentSession = { session }
+        var stops: [String] = []
+        controller.stopRecording = { stops.append($0) }
+        reading.source = .accessibility
+        reading.call?.id = "window-A"
+        controller.observeCallBoundary([reading])
+        #expect(stops.isEmpty)
+        reading.call?.id = "window-B"
+        controller.observeCallBoundary([reading])
+        #expect(stops == ["call-changed"])
+    }
+
+    @Test func roomSwitchWritesTwoRecordingsWithTheirOwnMeetingContext() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = Date()
+        var settings = Config.AutoRecordSettings()
+        settings.calendar = false
+        settings.startDelay = 0
+        let calendar = FakeCalendar()
+        calendar.meetings = [FakeCalendar.meeting(id: "scheduled-first-room", start: now)]
+        var reading = observation(date: now, id: "first")
+        var active: RecordingSession?
+        var sessions: [RecordingSession] = []
+        let controller = AutoRecordController(settings: settings, calendar: calendar, loadSettings: { settings },
+            checkMic: { _ in .init(active: false, names: [], families: [], allHolders: []) },
+            now: { now }, callObservations: { [reading] })
+        controller.currentSession = { active }
+        controller.startRecording = { trigger, context in
+            do {
+                let session = try RecordingSession(root: root, context: context, trigger: trigger,
+                    mic: FakeMicRecorder(), system: FakeSystemRecorder())
+                try session.start(systemAudioScope: "all")
+                sessions.append(session)
+                active = session
+                return true
+            } catch {
+                Issue.record(error)
+                return false
+            }
+        }
+        controller.stopRecording = { reason in
+            #expect(active?.stop(reason: reason) == true)
+            active = nil
+        }
+        controller.tick()
+        let first = try #require(active)
+        reading = observation(date: now, id: "second")
+        reading.call?.title = "Second room"
+        controller.observeCallBoundary([reading])
+        active?.updateCallObservation([reading])
+        await first.finishCapture()
+        controller.resumeAfterCallChange()
+        let second = try #require(active)
+        #expect(second.stop())
+        await second.finishCapture()
+        #expect(sessions.count == 2)
+        #expect(first.dir != second.dir)
+        func metadata(_ session: RecordingSession) throws -> [String: Any] {
+            let bytes = try Data(contentsOf: session.dir.appendingPathComponent("meta.json"))
+            return try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        }
+        let firstMeta = try metadata(first)
+        let secondMeta = try metadata(second)
+        #expect(firstMeta["title"] as? String == "Weekly")
+        #expect(firstMeta["stop_reason"] as? String == "call-changed")
+        #expect(secondMeta["title"] as? String == "Second room")
+        #expect(secondMeta["calendar"] == nil)
+    }
+
     @Test func asynchronousCaptureFailureUsesTheAutomaticStartBackoff() {
         let h = AutoRecordHarness()
         h.micActive = true

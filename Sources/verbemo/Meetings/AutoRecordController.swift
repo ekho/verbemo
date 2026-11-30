@@ -127,6 +127,11 @@ final class AutoRecordController {
     private var currentCall: CallObservation?
     private var trackedCall: CallObservation?
     private var pendingCallID: String?
+    private weak var boundarySession: (any AutoRecordedSession)?
+    private var roomURL: URL?
+    private var roomBySource: [CallObservationSource: CallInfo] = [:]
+    private var sawCallExit = false
+    private var handoff: (integration: String, previousEvent: CalendarWatcher.Meeting?)?
     private var callUnknown = false
     private let now: () -> Date
     private var timer: Timer?
@@ -243,6 +248,7 @@ final class AutoRecordController {
         micActiveSince = nil
         startFailures = 0
         if !newValue {
+            handoff = nil
             notice = nil
             if phase != .recording { phase = .watching }
             lastDecision = localised("auto-record off", "автозапись выключена")
@@ -260,6 +266,7 @@ final class AutoRecordController {
 
     /// The user started a recording by hand — don't treat it as ours.
     func noteManualStart() {
+        handoff = nil
         currentEvent = calendar?.bestMatch(for: now())
         trackedCall = nil
         phase = .watching
@@ -269,6 +276,7 @@ final class AutoRecordController {
     /// don't want it recorded; stay out of the way until that call actually
     /// ends, and consider the current calendar event dealt with.
     func noteManualStop() {
+        handoff = nil
         if let recorded = currentSession?()?.integrationCall ?? trackedCall {
             let stoppedAt = now()
             // The user may press Stop after already joining the next meeting.
@@ -292,6 +300,7 @@ final class AutoRecordController {
     /// from before would otherwise read the sleep as the mic being held, and
     /// start a recording on the first tick after wake.
     func noteSystemSleep() {
+        handoff = nil
         micActiveSince = nil
         micIdleSince = nil
     }
@@ -320,6 +329,7 @@ final class AutoRecordController {
             return
         }
 
+        guard handoff == nil else { return }
         let observations = callObservations()
         var micSettings = settings
         // Unavailable integration data must leave ordinary call detection usable.
@@ -357,6 +367,76 @@ final class AutoRecordController {
             if phase == .recording { phase = .watching }
             observedSession = nil
             evaluateStart(settings: settings, now: now, mic: mic)
+        }
+    }
+
+    /// Called before the session consumes the same observation. A replacement
+    /// room must never update the old recording's title or participants.
+    func observeCallBoundary(_ observations: [CallObservation]) {
+        guard enabled, handoff == nil, let session = currentSession?(), session.trigger != .manual else { return }
+        guard let original = session.integrationCall ?? trackedCall, let originalCall = original.call else { return }
+        if boundarySession !== session {
+            boundarySession = session
+            roomURL = originalCall.url
+            roomBySource.removeAll()
+            if let source = original.source { roomBySource[source] = originalCall }
+            sawCallExit = false
+        }
+        guard let value = observations.first(where: { $0.integrationID == original.integrationID }),
+              (0...5).contains(now().timeIntervalSince(value.observedAt)) else { return }
+        if value.participation == .idle {
+            sawCallExit = true
+            return
+        }
+        guard value.participation == .inCall, let source = value.source, let next = value.call else { return }
+
+        // Prefer the room address: AX can reuse a window across rooms and
+        // the application can replace its conference or window ID on rejoin.
+        let changed: Bool
+        if let previousURL = roomURL, let nextURL = next.url {
+            changed = previousURL.host?.lowercased() != nextURL.host?.lowercased()
+                || previousURL.path.split(separator: "/") != nextURL.path.split(separator: "/")
+        } else if let previous = roomBySource[source] {
+            let previousID = previous.participationID ?? previous.id
+            let nextID = next.participationID ?? next.id
+            let rejoinedWithoutAddress = sawCallExit && roomURL == nil && next.url == nil
+                && previous.participationID == nil && next.participationID == nil
+            changed = !previousID.isEmpty && !nextID.isEmpty && (previousID != nextID || rejoinedWithoutAddress)
+        } else {
+            // No comparable identity on the first sample from this source.
+            // Remember it so a subsequent change within that source is visible.
+            changed = false
+        }
+        sawCallExit = false
+        if changed {
+            handoff = (value.integrationID, currentEvent)
+            stop("call-changed")
+        } else {
+            roomBySource[source] = next
+            if let url = next.url { roomURL = url }
+        }
+    }
+
+    /// The audio devices are free now. Read the latest observation again in
+    /// case the user left the new room while the previous capture drained.
+    func resumeAfterCallChange() {
+        guard let handoff else { return }
+        self.handoff = nil
+        let settings = loadSettings()
+        let time = now()
+        guard settings.enabled, currentSession?() == nil, canStartRecording() else { return }
+        let signal = CallIntegrationBridge.signal(microphone: .init(active: false, names: [], families: [], allHolders: []),
+            observations: callObservations(), settings: settings, now: time)
+        guard let joined = signal.observation, joined.integrationID == handoff.integration else { return }
+        var event = calendar?.bestMatch(for: time)
+        if let previous = handoff.previousEvent, let match = event,
+           Self.occurrenceKey(previous) == Self.occurrenceKey(match) { event = nil }
+        guard settings.micActivity || (settings.calendar && event != nil) else { return }
+        var context = MeetingContext(meeting: event, app: joined.application.name, appFamilies: [joined.application.bundleID])
+        context.applyCall(joined)
+        if attemptStart(settings.micActivity ? .micActivity : .calendar, context, now: time) {
+            currentEvent = event
+            if let event { markHandled(event) }
         }
     }
 
