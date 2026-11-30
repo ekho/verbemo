@@ -481,7 +481,10 @@ final class AppController {
         if Config.showWindowAtLaunch(), !SetupState.isPending { window.show() }
 
         autoRecord.currentSession = { [weak self] in self?.session }
-        callIntegrations.onChange = { [weak self] in self?.session?.updateCallObservation($0) }
+        callIntegrations.onChange = { [weak self] observations in
+            self?.autoRecord.observeCallBoundary(observations)
+            self?.session?.updateCallObservation(observations)
+        }
         autoRecord.startRecording = { [weak self] trigger, context in
             self?.startSession(trigger: trigger, context: context) ?? false
         }
@@ -1091,6 +1094,7 @@ final class AppController {
         let cleanup = Task { [weak self] in
             await session.finishCapture()
             self?.recordingCleanup = nil
+            if reason == "call-changed", let self, !isStopping { autoRecord.resumeAfterCallChange() }
         }
         recordingCleanup = cleanup
         let duration = Date().timeIntervalSince(session.startedAt)
