@@ -120,6 +120,11 @@ internal sealed class RecordingsWindow : Window
         finish.ToolTip = T("Try again whatever gave up or is waiting, keeping the transcript and every name typed by hand.",
             "Ещё раз попробовать то, что не получилось или ждёт, — расшифровка и имена, введённые вручную, остаются.");
         retranscribe = Ui.Button(T("Transcribe again ▾", "Расшифровать заново ▾"), OpenRetranscribeMenu);
+        player.RangeEditor.ApplyRequested += (range, instruction) =>
+        {
+            if (Selected is { } row && ActionState().Reason(MeetingAction.Retranscribe) is null)
+                _ = StartTranscriptionAsync(row, engine: null, range: range, instruction: instruction);
+        };
         listen = Ui.Button(T("Listen", "Слушать"), () => { if (Selected is { } row) Listen(row); });
         folder = Ui.Button(T("Open folder", "Открыть папку"), () => { if (Selected is { } row) OpenFolder(row); });
         delete = Ui.Button(T("Delete", "Удалить"), () => { if (Selected is { } row) Delete(row); });
@@ -274,6 +279,7 @@ internal sealed class RecordingsWindow : Window
     {
         if (regenerate is null) return;
         var state = ActionState();
+        player.RangeEditor.SetAvailability(state.Reason(MeetingAction.Retranscribe), state.SummaryEnabled);
         var summaryTab = tabs.SelectedIndex == 0;
         regenerate.Visibility = retranscribe.Visibility = Visibility.Visible;
         regenerate.IsEnabled = state.Reason(MeetingAction.RegenerateSummary) is null;
@@ -309,7 +315,12 @@ internal sealed class RecordingsWindow : Window
             {
                 case MeetingAction.CopyTranscript: await CopyArtifactAsync(ArtifactDirectory!, "transcript.md", false); break;
                 case MeetingAction.CopySummary: await CopyArtifactAsync(ArtifactDirectory!, "summary.md", false); break;
-                case MeetingAction.RegenerateSummary: await runtime.RegenerateSummaryAsync(ArtifactDirectory!); break;
+                case MeetingAction.RegenerateSummary:
+                    var directory = ArtifactDirectory!;
+                    var summaryOptions = new SummaryInstructionDialog(Ui.OwnerOf(layout), runtime.Settings.InterfaceTheme);
+                    if (summaryOptions.ShowDialog() != true) return;
+                    await runtime.RegenerateSummaryAsync(directory, additionalInstruction: summaryOptions.Instruction);
+                    break;
                 case MeetingAction.Retranscribe: OpenRetranscribeMenu(); break;
                 case MeetingAction.OpenFolder: OpenFolder(row); break;
                 case MeetingAction.Delete: Delete(row); break;
@@ -509,6 +520,7 @@ internal sealed class RecordingsWindow : Window
         var item = Selected?.Item;
         if (engineTabs.SelectedItem is not TabItem { Tag: TranscriptChoice choice })
         {
+            player.ShowRange(null);
             var emptySummary = item is null ? "" : await ReadAsync(Path.Combine(item.Directory, "summary.md"))
                 ?? T("No summary yet.", "Сводки пока нет.");
             if (version != transcriptShown) return;
@@ -517,6 +529,7 @@ internal sealed class RecordingsWindow : Window
             speakers.Children.Add(Ui.Detail(T("Speakers appear once there is a transcript.", "Участники появятся, когда будет расшифровка.")));
             return;
         }
+        player.ShowRange(choice.Version);
         selectedTranscriptKey = choice.Key;
         if (navigation is not null) navigation.VersionKey = choice.Key;
         var directory = choice.Version.Directory;
@@ -658,27 +671,12 @@ internal sealed class RecordingsWindow : Window
     private void OpenRetranscribeMenu()
     {
         if (Selected is not { } row) return;
-        var settings = runtime.Settings;
+        var version = ((engineTabs.SelectedItem as TabItem)?.Tag as TranscriptChoice)?.Version;
         var menu = new ContextMenu { PlacementTarget = retranscribe, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
         void Add(string text, string? engine, bool enabled, string? why = null)
         {
             var item = new MenuItem { Header = text, IsEnabled = enabled, ToolTip = why };
-            item.Click += async (_, _) =>
-            {
-                try
-                {
-                    retranscribe.IsEnabled = false;
-                    processingStatus.Text = T("Starting transcription…", "Запускаю расшифровку…");
-                    await runtime.RetranscribeAsync(row.Item.Directory, engine);
-                    selectedTranscriptKey = "pending";
-                    await ReloadAsync();
-                }
-                catch (Exception exception) when (exception is InvalidOperationException or IOException)
-                {
-                    Ui.ShowError(Ui.OwnerOf(layout), T("Couldn’t transcribe again", "Не удалось расшифровать заново"), exception.Message);
-                    await ReloadAsync();
-                }
-            };
+            item.Click += async (_, _) => await StartTranscriptionAsync(row, engine, version?.Range, version?.Request?.SummaryInstruction);
             menu.Items.Add(item);
         }
         Add(T("With the engine in Settings", "Движком из настроек"), null, true);
@@ -696,8 +694,30 @@ internal sealed class RecordingsWindow : Window
             Add(EngineResolver.DisplayName(engine) + T(" — on this computer", " — на этом компьютере"), engine, ready,
                 ready ? null : T("Download the model in Settings first.", "Сначала скачайте модель в настройках."));
         }
-        _ = settings;
         menu.IsOpen = true;
+    }
+
+    private async Task StartTranscriptionAsync(Row row, string? engine, RecordingRange? range = null, string? instruction = null)
+    {
+        var directory = row.Item.Directory;
+        try
+        {
+            var starting = T("Starting transcription…", "Запускаю расшифровку…");
+            retranscribe.IsEnabled = false;
+            player.RangeEditor.SetAvailability(starting, ActionState().SummaryEnabled);
+            processingStatus.Text = starting;
+            if (range is null) await runtime.RetranscribeAsync(directory, engine);
+            else await runtime.RetranscribeRangeAsync(directory, engine, range, instruction);
+            if (Selected?.Item.Directory == directory)
+            {
+                selectedTranscriptKey = "pending";
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ProcessingFailure)
+        {
+            Ui.ShowError(Ui.OwnerOf(layout), T("Couldn’t transcribe again", "Не удалось расшифровать заново"), exception.Message);
+        }
+        finally { await ReloadAsync(); }
     }
 
     private void Listen(Row row)

@@ -557,7 +557,7 @@ enum PostProcessor {
                 appendSessionLog("can't replace unreadable saved diarization request", to: dir)
                 return false
             }
-            let choice = request ?? .capture(engine: EngineResolver.configuredEngine(for: dir))
+            let choice = try request ?? .repeating(in: dir, engine: EngineResolver.configuredEngine(for: dir))
             try choice.write(to: dir)
             try SessionState.amend(dir, with: [
                 SessionState.Key.transcriptionFailed: nil,

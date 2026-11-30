@@ -1,4 +1,6 @@
 using Verbemo.App;
+using Verbemo.Core.Processing;
+using System.Text.Json;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -9,6 +11,58 @@ namespace Verbemo.Live.Tests;
 
 public sealed class MeetingPlayerTests
 {
+    [Fact]
+    public async Task Selected_generation_supplies_its_own_markers_and_inventory_refresh_keeps_drafts()
+    {
+        var meeting = Directory.CreateTempSubdirectory("verbemo-version-markers-").FullName;
+        try
+        {
+            var stamp = DateTimeOffset.UtcNow;
+            var old = new TranscriptDocument("local", "parakeet", stamp, [])
+                { Request = new("parakeet", new(50, 300), "Earlier instructions") };
+            File.WriteAllText(Path.Combine(meeting, "transcript.json"), JsonSerializer.Serialize(old));
+            await TranscriptVersions.ArchiveCurrentAsync(meeting);
+            var latest = old with { CreatedAt = stamp.AddMinutes(1), Request = new("parakeet", new(100, 600), "Current instructions") };
+            File.WriteAllText(Path.Combine(meeting, "transcript.json"), JsonSerializer.Serialize(latest));
+            File.WriteAllText(Path.Combine(meeting, TranscriptVersions.RequestFile),
+                JsonSerializer.Serialize(new TranscriptionRequest("parakeet", new(200, 900))));
+            var versions = await TranscriptVersions.ReadAsync(meeting);
+            using (var wav = new NAudio.Wave.WaveFileWriter(Path.Combine(meeting, "mic.wav"), new NAudio.Wave.WaveFormat(16000, 16, 1)))
+                wav.Write(new byte[32000], 0, 32000);
+            ApplicationWindowTests.OnSta(() =>
+            {
+                using var player = new MeetingPlayer();
+                var current = Assert.Single(versions, version => version.IsCurrent);
+                var pending = Assert.Single(versions, version => version.State == ProcessingStep.Pending);
+                var archived = Assert.Single(versions, version => version.Directory != meeting);
+                player.Load(meeting);
+                var editor = player.RangeEditor;
+                var instruction = RecordingActionsTests.Field<SummaryInstructionField>(editor, "instruction").Box;
+                var start = RecordingActionsTests.Field<TextBox>(editor, "start");
+                var end = RecordingActionsTests.Field<TextBox>(editor, "end");
+                player.ShowRange(current);
+                Assert.Equal("00:00.100", start.Text);
+                Assert.Equal("Current instructions", instruction.Text);
+                player.ShowRange(pending);
+                Assert.Equal("00:00.900", end.Text);
+                Assert.Empty(instruction.Text);
+                player.ShowRange(archived);
+                Assert.Equal("00:00.050", start.Text);
+                Assert.Equal("00:00.300", end.Text);
+                Assert.Equal("Earlier instructions", instruction.Text);
+                Assert.True(RecordingActionsTests.Field<Button>(editor, "apply").IsEnabled);
+                editor.IsExpanded = true;
+                start.Text = "00:00.075";
+                instruction.Text = "Draft instructions";
+                player.ShowRange(archived with { });
+                Assert.Equal("00:00.075", start.Text);
+                Assert.Equal("Draft instructions", instruction.Text);
+                Assert.True(editor.IsExpanded);
+            });
+        }
+        finally { Directory.Delete(meeting, true); }
+    }
+
     [Fact]
     public void Volume_and_speed_survive_switching_meetings() => WithPlayer((player, root) =>
     {

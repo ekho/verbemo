@@ -10,6 +10,28 @@ public sealed class SummaryRegenerationTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Instruction_applies_to_this_generation_including_chunks_and_merge(bool longMeeting)
+    {
+        await using var fixture = await Fixture.Create();
+        if (longMeeting)
+            await TranscriptWriter.WriteAsync(fixture.Directory, "Test", new("whisper", "tiny", DateTimeOffset.UtcNow,
+                [new(0, 1000, new string('a', 61_000), "A")]));
+
+        await fixture.Processor.RegenerateSummaryAsync(fixture.Directory, additionalInstruction: "  Skip the warm-up.  ");
+        var prompts = fixture.Prompts.ToArray();
+        if (longMeeting) Assert.True(prompts.Length > 2);
+        else Assert.Single(prompts);
+        Assert.All(prompts, text => Assert.EndsWith("User instructions for this summary:\nSkip the warm-up.", text));
+
+        fixture.Prompts.Clear();
+        await fixture.Processor.RegenerateSummaryAsync(fixture.Directory, additionalInstruction: "   ");
+        Assert.Equal(prompts.Length, fixture.Prompts.Count);
+        Assert.All(fixture.Prompts, text => Assert.DoesNotContain("User instructions for this summary:", text));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Regeneration_only_replaces_summary_after_success(bool fail)
     {
         await using var fixture = await Fixture.Create();
@@ -98,6 +120,7 @@ public sealed class SummaryRegenerationTests
         public required HttpClient Http { get; init; }
         public bool Readable = true, Fail, Wait;
         public int Calls;
+        public List<string> Prompts { get; } = [];
         public TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -114,9 +137,10 @@ public sealed class SummaryRegenerationTests
             fixture.Processor = new ProcessingCoordinator(() => settings, () => fixture.Readable, new SecretStore(),
                 new ModelManager(root, http, root), http, analytics,
                 (_, _) => throw new Exception("ASR must not run"),
-                purpose => [new("ollama", "fake", false, async (_, _, token) =>
+                purpose => [new("ollama", "fake", false, async (_, prompt, token) =>
                 {
                     Assert.Equal(EgressPurpose.Summary, purpose);
+                    fixture.Prompts.Add(prompt);
                     Interlocked.Increment(ref fixture.Calls);
                     fixture.Started.TrySetResult();
                     if (fixture.Wait) await fixture.Release.Task.WaitAsync(token);

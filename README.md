@@ -73,6 +73,13 @@ transcription keeps source audio for retry. Local diarization also retains the
 lossless source and sidecars while its stage remains unfinished.
 The recordings window shows completed, pending and failed work.
 
+In the meeting player, open **Transcription range**, set the start and end,
+then choose **Apply and transcribe**. The new transcript uses the selected audio
+and keeps timestamps on the original recording. Choose **Full recording** to
+restore the whole range. When summaries are enabled, you can add an instruction
+such as “Skip the conversation about the weekend.” You can also change the
+instruction with **Create a new summary** using the existing transcript.
+
 ## Local macOS development
 
 Use Xcode command line tools, Swift, Python 3, Node.js and CMake. Build from this

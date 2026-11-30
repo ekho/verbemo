@@ -17,6 +17,9 @@ public sealed record TranscriptDocument(
     [property: JsonPropertyName("created_at")] DateTimeOffset CreatedAt,
     [property: JsonPropertyName("segments")] IReadOnlyList<TranscriptSegment> Segments)
 {
+    [JsonPropertyName("transcription_request"), JsonPropertyOrder(-1), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TranscriptionRequest? Request { get; init; }
+
     [JsonIgnore]
     public bool IsDiarized => Segments?.Any(s => s.Speaker is { } label && label != SpeakerLabels.Me && label != SpeakerLabels.Them) == true;
 }

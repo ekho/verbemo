@@ -65,6 +65,7 @@ enum Summarizer {
         // Whatever we know about the meeting, above the transcript. Names in
         // particular: given a participant list, the summarizer writes "Anna
         // will send the contract" instead of "them will send the contract".
+        let instruction = request?.additionalInstruction ?? TranscriptVersions.appliedSummaryInstruction(in: dir) ?? ""
         let header = context.isEmpty ? "" : context.joined(separator: "\n") + "\n"
         for (index, backend) in backends.enumerated() {
             guard !Task.isCancelled else { return nil }
@@ -73,7 +74,7 @@ enum Summarizer {
                 try Task.checkCancellation()
                 log("summarizing with \(backend.name)")
                 let markdown = try await produce(
-                    body: body, header: header, settings: settings, backend: backend
+                    body: body, header: header, instruction: instruction, settings: settings, backend: backend
                 )
                 try Task.checkCancellation()
                 let text = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -175,14 +176,20 @@ enum Summarizer {
     private static func produce(
         body: String,
         header: String,
+        instruction: String,
         settings: Config.SummarySettings,
         backend: LLMBackend
     ) async throws -> String {
-        let system = systemPrompt(language: settings.language)
+        var system = systemPrompt(language: settings.language)
+        var closingInstruction = ""
+        if !instruction.isEmpty {
+            system += "\nApply the user's final instructions to every section. They determine which facts belong in the summary, even if the template asks for all decisions or tasks. Silently omit excluded topics."
+            closingInstruction = "\n\n---\nUser instructions for this summary:\n" + instruction
+        }
         let limit = min(maxCharsPerCall, backend.promptLimit ?? maxCharsPerCall)
         if body.count <= limit {
             return try await backend.call(system, singlePassPrompt(
-                body: body, header: header, template: settings.template))
+                body: body, header: header, template: settings.template) + closingInstruction)
         }
 
         let chunks = split(body, limit: limit)
@@ -190,13 +197,13 @@ enum Summarizer {
         for (index, chunk) in chunks.enumerated() {
             notes.append(try await backend.call(
                 system,
-                "\(header)Part \(index + 1) of \(chunks.count).\n\(chunkInstructions)\n\n---\n\(chunk)"
+                "\(header)Part \(index + 1) of \(chunks.count).\n\(chunkInstructions)\n\n---\n\(chunk)" + closingInstruction
             ))
         }
         return try await backend.call(
             system,
             "\(header)\n\(mergeInstructions)\n\(settings.template)\n\n---\n"
-                + notes.joined(separator: "\n\n---\n\n")
+                + notes.joined(separator: "\n\n---\n\n") + closingInstruction
         )
     }
 

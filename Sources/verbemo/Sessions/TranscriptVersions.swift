@@ -1,6 +1,21 @@
 import Foundation
 import CryptoKit
 
+/// Milliseconds on the original meeting timeline. The end marker is exclusive.
+struct RecordingRange: Codable, Equatable, Sendable {
+    let startMs: Int
+    let endMs: Int
+
+    enum CodingKeys: String, CodingKey {
+        case startMs = "start_ms"
+        case endMs = "end_ms"
+    }
+
+    func validate() throws {
+        guard startMs >= 0, endMs > startMs else { throw CocoaError(.coderInvalidValue) }
+    }
+}
+
 /// The latest result remains at the recording root for CLI and hook compatibility.
 /// Previous results have their own transcript, names, summary and processing state.
 enum TranscriptVersions {
@@ -11,14 +26,36 @@ enum TranscriptVersions {
         let engine: String
         // nil is an explicit opt-out, independent of subsequent settings changes.
         let diarization: DiarizationState.Request?
+        let range: RecordingRange?
+        let summaryInstruction: String?
 
-        static func capture(engine: String) -> Self {
+        init(engine: String, diarization: DiarizationState.Request?, range: RecordingRange? = nil,
+             summaryInstruction: String? = nil) {
+            self.engine = engine
+            self.diarization = diarization
+            self.range = range
+            let instruction = summaryInstruction?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.summaryInstruction = instruction?.isEmpty == false ? instruction : nil
+        }
+
+        static func capture(engine: String, range: RecordingRange? = nil, summaryInstruction: String? = nil) -> Self {
             Self(engine: engine, diarization: Config.localDiarizationEnabled() && !Config.cloudEngines.contains(engine)
                 ? .init(engine: engine, threshold: Config.diarizationThreshold(),
-                        explicit: true, model: Config.diarizationModel()) : nil)
+                        explicit: true, model: Config.diarizationModel()) : nil, range: range,
+                summaryInstruction: summaryInstruction)
+        }
+
+        /// Reuse the meeting's selection when an entry point only changes the engine.
+        static func repeating(in dir: URL, engine: String) throws -> Self {
+            if let pending = try TranscriptVersions.readRequest(dir) {
+                return capture(engine: engine, range: pending.range, summaryInstruction: pending.summaryInstruction)
+            }
+            return try capture(engine: engine, range: TranscriptVersions.appliedRange(in: dir),
+                               summaryInstruction: TranscriptVersions.appliedSummaryInstruction(in: dir))
         }
 
         func write(to dir: URL) throws {
+            try range?.validate()
             try JSONEncoder().encode(self).write(
                 to: dir.appendingPathComponent(requestFile), options: .atomic)
         }
@@ -32,6 +69,7 @@ enum TranscriptVersions {
             return .capture(engine: text)
         }
         let request = try JSONDecoder().decode(Request.self, from: data)
+        try request.range?.validate()
         guard EngineResolver.knownEngines.contains(request.engine),
               request.diarization.map({ $0.engine == request.engine && $0.threshold.isFinite
                   && (0.3...1.2).contains($0.threshold) }) ?? true else {
@@ -39,6 +77,26 @@ enum TranscriptVersions {
         }
         return request
     }
+
+    /// The committed transcript owns its recording range, even while a replacement is queued.
+    static func appliedRange(in dir: URL) throws -> RecordingRange? {
+        guard let metadata = SessionState.read(dir) else {
+            throw SessionState.StateError.unreadable(dir.appendingPathComponent("meta.json"))
+        }
+        guard let request = metadata[requestKey] else { return nil }
+        guard let fields = request as? [String: Any] else { throw CocoaError(.coderReadCorrupt) }
+        guard let raw = fields["range"], !(raw is NSNull) else { return nil }
+        guard let object = raw as? [String: Any] else { throw CocoaError(.coderReadCorrupt) }
+        let range = try JSONDecoder().decode(RecordingRange.self, from: JSONSerialization.data(withJSONObject: object))
+        try range.validate()
+        return range
+    }
+
+    static func appliedSummaryInstruction(in dir: URL) -> String? {
+        let request = SessionState.value(dir, requestKey) as? [String: Any]
+        return request?["summaryInstruction"] as? String
+    }
+
     static let journalDirectory = ".transcript-commit"
     private static let transactionFiles: Set<String> = [
         "transcript.json", "transcript.md", SpeakerNames.file, "meta.json",
@@ -232,6 +290,7 @@ enum TranscriptVersions {
             if let request = try readRequest(dir) {
                 nextMeta[requestKey] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request))
                 nextMeta[SessionState.Key.transcriptionEngine] = request.engine
+                if request.range != nil { nextMeta[SessionState.Key.preserveAudioForRange] = true }
             }
             if isRequested(dir) || oldJSON != nil {
                 let reset: [String: Any?] = [

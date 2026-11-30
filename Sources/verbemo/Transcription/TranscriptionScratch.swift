@@ -21,12 +21,36 @@ enum TranscriptionScratch {
         TranscriptionInputs.multichannelFile, TranscriptionInputs.multichannelTemporary,
     ]
 
+    // A replacement can fail after preparing speaker PCM. Keep only the
+    // source belonging to the published transcript, which the user can still
+    // resume. These PCM files are derived and can be gigabytes apiece.
+    private static func obsoleteRangeSources(in dir: URL, names: [String]) -> [URL] {
+        let candidates = names.filter { $0.hasPrefix("diarization-source-range-") && $0.hasSuffix(".caf") }
+        guard !candidates.isEmpty, let metadata = SessionState.read(dir),
+              let files = metadata["files"] as? [String: String] else { return [] }
+        do {
+            let active = try TranscriptVersions.appliedRange(in: dir)
+            let originals = Set(files.values)
+            return candidates.filter { name in
+                guard !originals.contains(name) else { return false }
+                guard let active else { return true }
+                return !name.hasPrefix(active.diarizationSourcePrefix)
+            }.map { dir.appendingPathComponent($0) }
+        } catch { return [] }
+    }
+
+    static func removeObsoleteRangeSources(in dir: URL) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        for url in obsoleteRangeSources(in: dir, names: names) { try? FileManager.default.removeItem(at: url) }
+    }
+
     /// What `remove` would take from `dir`, by name.
     static func items(in dir: URL, includingDerivedAudio: Bool = false) -> [URL] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-        var found = ProviderCache.files(in: dir)
+        var found = ProviderCache.files(in: dir) + obsoleteRangeSources(in: dir, names: names)
         found += names
             .filter { $0.hasPrefix(echoFolderPrefix)
+                || $0.hasPrefix(RecordingRangeAudio.folderPrefix)
                 || $0.hasPrefix(diarizationCropPrefix) || $0 == sliceFolder }
             .map { dir.appendingPathComponent($0) }
         // A candidate holds recognized meeting text between inference and the

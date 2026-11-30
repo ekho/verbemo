@@ -15,6 +15,8 @@ enum SessionState {
         /// Optional per-session choice made from Recordings' Re-transcribe
         /// context menu. It survives another manual retry as the last choice.
         static let transcriptionEngine = "transcription_engine"
+        /// The user needs the original timeline to move or remove saved range markers.
+        static let preserveAudioForRange = "preserve_audio_for_range"
         /// `deferred` — every backend failed for a reason that will pass (no
         /// network, spent allowance): retry later. `failed: <reason>` — it
         /// won't work on a retry. Absent — nothing to do, either because the

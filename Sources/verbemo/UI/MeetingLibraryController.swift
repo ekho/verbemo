@@ -133,6 +133,7 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
     private let emptyView = NSStackView()
     private var meetingMenu = NSMenu()
     private let audioPlayer = MeetingPlaybackView()
+    private var rangeSubmission: URL?
     private let moreButton = NSButton()
     private let regenerateButton = NSButton()
     private let repeatButton = NSButton()
@@ -1593,6 +1594,75 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         repeatButton.setAccessibilityLabel(transcriptAction)
         repeatButton.isEnabled = actions.reason(for: .retranscribe) == nil
         repeatButton.toolTip = actions.reason(for: .retranscribe) ?? transcriptAction
+        configureRangeEditor(for: item, actions: actions)
+    }
+
+    private func selectedMarkers(in session: URL) throws -> (range: RecordingRange?, instruction: String?) {
+        if let version = selectedVersion, !version.isRequest {
+            return (try TranscriptVersions.appliedRange(in: version.dir), TranscriptVersions.appliedSummaryInstruction(in: version.dir))
+        }
+        if let pending = try TranscriptVersions.readRequest(session) {
+            return (pending.range, pending.summaryInstruction)
+        }
+        return (try TranscriptVersions.appliedRange(in: session), TranscriptVersions.appliedSummaryInstruction(in: session))
+    }
+
+    private func configureRangeEditor(for item: SessionInventory.Item?, actions: MeetingActionState) {
+        let editor = audioPlayer.rangeEditor
+        editor.onApply = nil
+        guard let item, item.hasAudio else { return }
+        let versionID = selectedVersion.map { key($0) + "#" + String($0.createdAt.timeIntervalSinceReferenceDate) } ?? item.dir.path
+        let markers: (range: RecordingRange?, instruction: String?)
+        do { markers = try selectedMarkers(in: item.dir) }
+        catch {
+            audioPlayer.setRange(nil, instruction: nil, versionID: versionID, blocker: localised("Could not read the saved markers.", "Не удалось прочитать сохранённые метки."))
+            editor.destination.stringValue = ""
+            return
+        }
+        let choice = TranscriptVersions.Request.capture(engine: EngineResolver.configuredEngine(for: item.dir))
+        editor.instruction.isHidden = !actions.summaryEnabled
+        let settings = Config.summary()
+        let summaryDestination: String
+        if !actions.summaryEnabled {
+            summaryDestination = localised("Summaries are off.", "Сводки отключены.")
+        } else if settings.backend == "auto" {
+            summaryDestination = localised("Automatic summaries may send the transcript to a cloud service.",
+                                          "При автовыборе сервиса сводки текст может отправляться в облако.")
+        } else {
+            summaryDestination = localised("Summary service: ", "Сервис сводки: ")
+                + SummaryRequest.destination(settings.backend, settings: settings) + "."
+        }
+        editor.destination.stringValue = Self.rangeAudioDestination(engine: choice.engine,
+            cloud: EngineResolver.cloudProvider(configured: choice.engine),
+            supportsLocalModels: Platform.supportsLocalModels) + " " + summaryDestination
+        let checking = rangeSubmission == item.dir
+        audioPlayer.setRange(markers.range, instruction: markers.instruction, versionID: versionID,
+                             blocker: checking ? localised("Checking model…", "Проверяю модель…") : actions.reason(for: .retranscribe))
+        editor.onApply = { [weak self] range, instruction in
+            guard let self, selected?.dir == item.dir, rangeSubmission == nil,
+                  currentActions.reason(for: .retranscribe) == nil else { return }
+            rangeSubmission = item.dir
+            updateButtons()
+            let request = TranscriptVersions.Request(engine: choice.engine, diarization: choice.diarization,
+                                                     range: range, summaryInstruction: instruction)
+            Task { @MainActor in
+                defer { rangeSubmission = nil; updateButtons() }
+                await submitRetranscription(request, for: item)
+            }
+        }
+    }
+
+    static func rangeAudioDestination(engine: String, cloud: String, supportsLocalModels: Bool) -> String {
+        let provider = RecordingsEngineName.name(cloud)
+        if Config.localEngines.contains(engine) && supportsLocalModels {
+            let name = RecordingsEngineName.name(engine)
+            return localised("Audio: \(name) on this Mac.", "Аудио: \(name) на этом Mac.")
+        }
+        if Config.cloudEngines.contains(engine) || !supportsLocalModels {
+            return localised("Audio: \(provider) in the cloud.", "Аудио: \(provider) в облаке.")
+        }
+        return localised("Audio: automatic, on this Mac or via \(provider) in the cloud.",
+                         "Аудио: автоматически, на этом Mac или через \(provider) в облаке.")
     }
 
     private func updateDiarization(for item: SessionInventory.Item) {
@@ -1855,7 +1925,18 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
             Из звука будет сделана новая расшифровка. Нынешняя расшифровка, имена \
             участников и сводка сохранятся отдельным вариантом.
             """)
-        let options = RetranscriptionOptionsView(session: item.dir, engine: engine)
+        let markers: (range: RecordingRange?, instruction: String?)
+        do { markers = try selectedMarkers(in: item.dir) }
+        catch {
+            say(localised("Could not read the saved markers.", "Не удалось прочитать сохранённые метки."), about: item)
+            return
+        }
+        if let range = markers.range {
+            let interval = MeetingRangeEditor.time(range.startMs) + " – " + MeetingRangeEditor.time(range.endMs)
+            alert.informativeText += "\n" + localised("Selected range: ", "Фрагмент записи: ") + interval
+        }
+        let options = RetranscriptionOptionsView(session: item.dir, engine: engine, range: markers.range,
+                                                summaryInstruction: markers.instruction)
         alert.accessoryView = options
         alert.addButton(withTitle: localised("Transcribe again", "Расшифровать заново"))
         alert.addButton(withTitle: localised("Cancel", "Отмена")).keyEquivalent = "\u{1b}"
@@ -1865,17 +1946,23 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
             guard panel.attachedSheet == nil else { return }
             guard await alert.beginJournalSheetModal(for: panel) == .alertFirstButtonReturn,
                   let request = options.request else { return }
-            if let why = await RetranscriptionOptionsView.refusal(for: request) {
-                say(why, about: item)
-                return
-            }
-            if let why = Self.markForRetranscription(item.dir, engine: request.engine, request: request) {
-                say(why, about: item)
-                return
-            }
-            onRetranscribe?(item.dir)
-            reload()
+            await submitRetranscription(request, for: item)
         }
+    }
+
+    private func submitRetranscription(_ request: TranscriptVersions.Request, for item: SessionInventory.Item) async {
+        if let why = await RetranscriptionOptionsView.refusal(for: request) {
+            say(why, about: item)
+            return
+        }
+        guard !terminating else { return }
+        if let why = Self.markForRetranscription(item.dir, engine: request.engine, request: request) {
+            say(why, about: item)
+            return
+        }
+        if selected?.dir == item.dir { audioPlayer.closeRangeEditor() }
+        onRetranscribe?(item.dir)
+        reload()
     }
 
     /// Clear a recording for re-transcription with the engine chosen for it,
@@ -1885,7 +1972,12 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
     static func markForRetranscription(_ dir: URL, engine: String?,
                                       request: TranscriptVersions.Request? = nil) -> String? {
         if let why = retranscriptionRefusal(for: dir) { return why }
-        let choice = request ?? .capture(engine: engine ?? EngineResolver.configuredEngine(for: dir))
+        let choice: TranscriptVersions.Request
+        do {
+            choice = try request ?? .repeating(in: dir, engine: engine ?? EngineResolver.configuredEngine(for: dir))
+        } catch {
+            return localised("Could not read the saved markers.", "Не удалось прочитать сохранённые метки.")
+        }
         guard PostProcessor.markForRetranscription(dir, request: choice) else {
             return retranscriptionRefusal(for: dir) ?? nothingOwedLine
         }

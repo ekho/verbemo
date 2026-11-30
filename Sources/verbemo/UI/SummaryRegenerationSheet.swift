@@ -7,6 +7,7 @@ final class SummaryRegenerationSheet {
                          styleMask: [.titled], backing: .buffered, defer: false)
     let picker = NSPopUpButton()
     let disclosure = NSTextField(wrappingLabelWithString: "")
+    let instruction = SummaryInstructionView()
     let status = NSTextField(wrappingLabelWithString: "")
     let create = NSButton()
     private let cancel = NSButton()
@@ -53,7 +54,7 @@ final class SummaryRegenerationSheet {
         cancel.target = self; cancel.action = #selector(cancelClicked)
         let buttons = NSStackView(views: [SetupLayout.spacer(), cancel, create])
         buttons.spacing = 8
-        let content = NSStackView(views: [heading, note, picker, disclosure, status, buttons])
+        let content = NSStackView(views: [heading, note, picker, disclosure, instruction, status, buttons])
         content.orientation = .vertical; content.alignment = .leading; content.spacing = 12
         if onSettings != nil {
             let settings = NSButton(title: localised("Summary settings…", "Настройки сводки…"), target: self, action: #selector(settingsClicked))
@@ -97,12 +98,13 @@ final class SummaryRegenerationSheet {
 
     @objc func start() {
         guard !finished, task == nil, let request else { return }
+        let submission = request.withInstruction(instruction.text)
         picker.isEnabled = false; create.isEnabled = false
         status.stringValue = localised("Checking access and creating the summary…", "Проверка доступа и создание сводки…")
         dismiss()
         task = Task { [self] in
             do {
-                try await run(request)
+                try await run(submission)
                 task = nil
                 close()
             } catch {

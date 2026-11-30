@@ -6,6 +6,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using Verbemo.Core.Processing;
 using static Verbemo.Core.Localization.Localized;
 
 namespace Verbemo.App;
@@ -16,10 +17,12 @@ internal sealed class MeetingPlayer : Border, IDisposable
     private readonly Slider position = new() { Minimum = 0, Maximum = 0, MinWidth = 60, IsEnabled = false, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock time = Ui.Status("00:00 / 00:00");
     private readonly TextBlock error = Ui.Status("", Ui.Caution);
+    internal RecordingRangeEditor RangeEditor { get; }
     private readonly List<MediaPlayer> players = [];
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private ClockGroup? clock;
     private string? directory;
+    private (string Directory, DateTimeOffset? CreatedAt, bool Pending, TranscriptionRequest? Request)? rangeSource;
     private bool playing;
     private bool refreshing;
     private bool dragging;
@@ -67,6 +70,14 @@ internal sealed class MeetingPlayer : Border, IDisposable
         body.Children.Add(position);
         var content = new StackPanel();
         content.Children.Add(body);
+        RangeEditor = new RecordingRangeEditor(() => (long)Math.Round(position.Value * 1000));
+        RangeEditor.MarkersChanged += range =>
+        {
+            position.IsSelectionRangeEnabled = range is not null && range != RecordingRange.Full;
+            position.SelectionStart = (range?.StartMs ?? 0) / 1000d;
+            position.SelectionEnd = range?.EndMs is long end ? end / 1000d : position.Maximum;
+        };
+        content.Children.Add(RangeEditor);
         content.Children.Add(error);
         Child = content;
         timer.Tick += (_, _) => Refresh();
@@ -98,8 +109,12 @@ internal sealed class MeetingPlayer : Border, IDisposable
         if (directory == value) return;
         DisposeMedia();
         directory = value;
+        rangeSource = null;
         error.Text = "";
         Refresh();
+        Visibility = Visibility.Collapsed;
+        RangeEditor.Visibility = Visibility.Collapsed;
+        RangeEditor.SetDuration(null);
         if (value is null) return;
         try
         {
@@ -119,6 +134,8 @@ internal sealed class MeetingPlayer : Border, IDisposable
                 {
                     if (!players.Contains(player)) return;
                     if (player.NaturalDuration.HasTimeSpan) position.Maximum = Math.Max(position.Maximum, offset + player.NaturalDuration.TimeSpan.TotalSeconds);
+                    if (players.All(track => track.NaturalDuration.HasTimeSpan) && position.Maximum > 0)
+                        RangeEditor.SetDuration((long)Math.Round(position.Maximum * 1000));
                     if (players.All(track => track.NaturalDuration.HasTimeSpan) && pendingSeek is { } request)
                     {
                         pendingSeek = null;
@@ -138,6 +155,19 @@ internal sealed class MeetingPlayer : Border, IDisposable
             error.Text = exception.Message;
             Visibility = Visibility.Visible;
         }
+    }
+
+    internal void ShowRange(TranscriptVersion? version)
+    {
+        if (directory is null || players.Count == 0) return;
+        var source = (version?.Directory ?? directory, version?.CreatedAt, version is { State: not ProcessingStep.Done }, version?.Request);
+        // Session inventories are rebuilt on every status change. Only changing
+        // the actual generation should replace markers the user is editing.
+        if (rangeSource == source) return;
+        rangeSource = source;
+        RangeEditor.Load(version?.Range ?? RecordingRange.Full, version?.Request?.SummaryInstruction,
+            allowReapply: version is { State: ProcessingStep.Done, IsCurrent: false });
+        RangeEditor.Visibility = Visibility.Visible;
     }
 
     private void Toggle()

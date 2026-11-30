@@ -5,6 +5,128 @@ import Testing
 
 @Suite(.serialized) @MainActor
 struct MeetingPlaybackTests {
+    @Test(.freshHome(config: #"{"summary":{"backend":"codex-cli"},"transcription":{"enabled":true,"engine":"whisper","diarization":{"enabled":false}}}"#), .speaking(.russian))
+    func markerEditorValidatesAndQueuesOneRequestWithTheDisplayedRangeAndInstruction() async throws {
+        let recordings = try TestRecordings()
+        defer { recordings.remove() }
+        let dir = try recordings.session("2026-11-30-120000-range", seconds: 5)
+        let archiveRange = RecordingRange(startMs: 500, endMs: 2_000)
+        try TranscriptVersions.Request(engine: "whisper", diarization: nil, range: archiveRange,
+                                      summaryInstruction: "Только решения.").write(to: dir)
+        try TranscriptVersions.commit(.init(engine: "whisper", model: "fixture", created_at: "2026-11-30T12:00:00Z",
+            segments: [.init(speaker: "me", start_ms: 500, end_ms: 1500, text: "Старая версия.")]), to: dir)
+        try TranscriptVersions.Request(engine: "whisper", diarization: nil).write(to: dir)
+        try TranscriptVersions.commit(.init(engine: "whisper", model: "fixture", created_at: "2026-11-30T12:10:00Z",
+            segments: [.init(speaker: "me", start_ms: 0, end_ms: 4_000, text: "Новая версия.")]), to: dir)
+        let app = ApplicationWindow()
+        let library = MeetingLibraryController(root: recordings.root, hostWindow: app.panel)
+        app.libraryProvider = { library }
+        app.navigate(.allMeetings)
+        let scenario = Task { @MainActor in
+            try await exerciseRangeEditor(app: app, library: library, dir: dir)
+        }
+        let outcome = await scenario.result
+        for task in app.stopForTermination() + library.stopForTermination() { await task.value }
+        try outcome.get()
+    }
+
+    private func exerciseRangeEditor(app: ApplicationWindow, library: MeetingLibraryController, dir: URL) async throws {
+        app.panel.setContentSize(.init(width: 760, height: 640))
+        var queued: [URL] = []
+        library.onRetranscribe = { queued.append($0) }
+        try #require(await library.reveal(dir))
+        let player = try #require(library.contentView.allDescendants.compactMap { $0 as? MeetingPlaybackView }.first)
+        await player.settled()
+        func button(_ id: String) throws -> NSButton {
+            try #require(player.allDescendants.first { $0.identifier?.rawValue == id } as? NSButton)
+        }
+        func activate(_ button: NSButton) throws {
+            try #require(button.isEnabled)
+            #expect(button.sendAction(button.action, to: button.target))
+        }
+        let toggle = try button("playback.range")
+        func openEditor() throws {
+            toggle.state = .on
+            try activate(toggle)
+        }
+        try #require(toggle.isEnabled)
+        try openEditor()
+        let editor = player.rangeEditor
+        try #require(!editor.isHidden)
+        #expect(editor.start.stringValue == "00:00")
+        #expect(editor.end.stringValue == "00:05")
+        editor.instruction.field.stringValue = "Черновик"
+        let versions = try #require(library.contentView.allDescendants.first { $0.identifier?.rawValue == "transcript-versions" } as? NSPopUpButton)
+        versions.selectItem(at: 0)
+        #expect(versions.sendAction(versions.action, to: versions.target))
+        #expect(editor.isHidden)
+        try openEditor()
+        #expect(editor.start.stringValue == "00:00.500")
+        #expect(editor.end.stringValue == "00:02")
+        #expect(editor.instruction.field.stringValue == "Только решения.")
+        versions.selectItem(at: 1)
+        #expect(versions.sendAction(versions.action, to: versions.target))
+        #expect(editor.isHidden)
+        try openEditor()
+        #expect(editor.instruction.field.stringValue.isEmpty)
+        #expect(try button("playback.range.mark.start").accessibilityLabel() == "Поставить начало в текущую позицию плеера")
+        let slider = try #require(player.allDescendants.first { $0.identifier?.rawValue == "playback.timeline" } as? NSSlider)
+        slider.doubleValue = 1.25
+        try activate(button("playback.range.mark.start"))
+        #expect(editor.start.stringValue == "00:01.250")
+        editor.end.stringValue = "00:01"
+        editor.controlTextDidChange(.init(name: .init("test")))
+        #expect(!editor.apply.isEnabled)
+        #expect(!editor.feedback.isHidden)
+        try activate(button("playback.range.reset"))
+        #expect(editor.start.stringValue == "00:00")
+        #expect(editor.end.stringValue == "00:05")
+        editor.start.stringValue = "0:01.250"
+        editor.end.stringValue = "0:04"
+        editor.controlTextDidChange(.init(name: .init("test")))
+        editor.instruction.field.stringValue = "Пропусти обсуждение ужина."
+        #expect(editor.apply.isEnabled)
+        #expect(editor.feedback.isHidden)
+        #expect(!editor.instruction.isHidden)
+        #expect(queued.isEmpty)
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            app.panel.appearance = NSAppearance(named: appearance)
+            app.panel.contentView?.layoutSubtreeIfNeeded()
+            for control: NSView in [editor.start, editor.end, editor.apply, editor.instruction.field] {
+                let rect = control.convert(control.bounds, to: player)
+                #expect(rect.width > 0 && rect.minX >= 0 && rect.maxX <= player.bounds.width + 1)
+            }
+            if let output = ProcessInfo.processInfo.environment["VERBEMO_RANGE_SHOTS"] {
+                let image = try #require(player.bitmapImageRepForCachingDisplay(in: player.bounds))
+                player.cacheDisplay(in: player.bounds, to: image)
+                try #require(image.representation(using: .png, properties: [:]))
+                    .write(to: URL(fileURLWithPath: output).appendingPathComponent("verbemo-range-\(name).png"))
+            }
+        }
+        try activate(editor.apply)
+        for _ in 0..<100 where queued.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(app.panel.attachedSheet == nil)
+        #expect(queued.map { $0.resolvingSymlinksInPath().path } == [dir.resolvingSymlinksInPath().path])
+        let request = try #require(try TranscriptVersions.readRequest(dir))
+        #expect(request.range == RecordingRange(startMs: 1_250, endMs: 4_000))
+        #expect(request.summaryInstruction == "Пропусти обсуждение ужина.")
+    }
+
+    @Test(.speaking(.english)) func rangeDisclosesPossibleCloudRouteForAutomaticAndIntelTranscription() {
+        #expect(MeetingLibraryController.rangeAudioDestination(engine: "auto", cloud: "assemblyai", supportsLocalModels: true)
+            .contains("on this Mac or via AssemblyAI in the cloud"))
+        #expect(MeetingLibraryController.rangeAudioDestination(engine: "whisper", cloud: "openai", supportsLocalModels: false)
+            .contains("OpenAI in the cloud"))
+    }
+
+    @Test func rangeTimeAcceptsLongMeetingsAndRejectsMalformedValues() {
+        #expect(MeetingRangeEditor.milliseconds("1:02:30,75") == 3_750_750)
+        #expect(MeetingRangeEditor.time(3_750_750) == "1:02:30.750")
+        for value in ["", ":12", "1:60", "-1", "1.2.3", "1:02:03:04", String(repeating: "9", count: 40)] {
+            #expect(MeetingRangeEditor.milliseconds(value) == nil)
+        }
+    }
+
     @Test(.freshHome) func bothSourcesPlayOnTheirRecordedTimeline() async throws {
         let dir = Home.current.url.appendingPathComponent("meeting")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -6,6 +6,7 @@ struct SummaryRequest: Sendable {
     let settings: Config.SummarySettings
     let backends: [LLMBackend]
     let fingerprint: String?
+    let additionalInstruction: String
 
     static func capture(backend: String? = nil) throws -> SummaryRequest {
         if let reason = Config.unreadableReason { throw PostProcessor.Refusal.configUnreadable(reason) }
@@ -23,7 +24,12 @@ struct SummaryRequest: Sendable {
         return SummaryRequest(settings: settings, backends: backends,
             fingerprint: MeetingEgress.fingerprint(for: .summary,
                 route: .init(preference: settings.backend, anthropicModel: settings.configuredModel),
-                summary: settings, backends: backends, config: config))
+                summary: settings, backends: backends, config: config), additionalInstruction: "")
+    }
+
+    func withInstruction(_ text: String) -> Self {
+        Self(settings: settings, backends: backends, fingerprint: fingerprint,
+             additionalInstruction: text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     func checkAccess() async throws {
@@ -55,20 +61,22 @@ struct SummaryRequest: Sendable {
     }
 
     var disclosure: String {
-        let destinations = backends.map { backend in
-            switch backend.name {
-            case "codex-cli": return localised("Codex (service configured in Codex)", "Codex (сервис из настроек Codex)")
-            case "claude-cli": return "Claude Code / Anthropic"
-            case "anthropic-api": return "Anthropic API"
-            case "openai-api": return "API · " + Self.host(settings.openAIBaseURL)
-            case "ollama": return "Ollama · " + Self.host(settings.ollamaBaseURL)
-                + localised(" (cloud models may forward text)", " (облачная модель может отправить текст дальше)")
-            default: return backend.name
-            }
-        }.joined(separator: " → ")
+        let destinations = backends.map { Self.destination($0.name, settings: settings) }.joined(separator: " → ")
         return localised("Transcript destination: ", "Куда отправится текст: ") + destinations
             + localised(". Only for this summary; global settings stay unchanged.",
                         ". Только для этой сводки; общие настройки не меняются.")
+    }
+
+    static func destination(_ backend: String, settings: Config.SummarySettings) -> String {
+        switch backend {
+        case "codex-cli": return localised("Codex (service configured in Codex)", "Codex (сервис из настроек Codex)")
+        case "claude-cli": return "Claude Code / Anthropic"
+        case "anthropic-api": return "Anthropic API"
+        case "openai-api": return "API · " + host(settings.openAIBaseURL)
+        case "ollama": return "Ollama · " + host(settings.ollamaBaseURL)
+            + localised(" (cloud models may forward text)", " (облачная модель может отправить текст дальше)")
+        default: return backend
+        }
     }
 
     private static func host(_ address: String) -> String {

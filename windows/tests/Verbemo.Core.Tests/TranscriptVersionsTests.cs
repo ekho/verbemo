@@ -4,6 +4,18 @@ namespace Verbemo.Core.Tests;
 
 public sealed class TranscriptVersionsTests
 {
+    [Theory]
+    [InlineData("not-json", typeof(System.Text.Json.JsonException))]
+    [InlineData("""{"engine":"parakeet","range":{"start_ms":300,"end_ms":250}}""", typeof(InvalidDataException))]
+    public async Task Broken_pending_markers_cannot_hide_completed_versions_or_reopen_the_full_recording(string request, Type error)
+    {
+        using var temp = new TemporaryDirectory();
+        await TranscriptWriter.WriteAsync(temp.Path, "Meeting", new("whisper", "local", DateTimeOffset.UtcNow, [new(0, 1000, "Saved")]));
+        await File.WriteAllTextAsync(Path.Combine(temp.Path, TranscriptVersions.RequestFile), request);
+        Assert.True(Assert.Single(await TranscriptVersions.ReadAsync(temp.Path)).IsCurrent);
+        Assert.Throws(error, () => { _ = RecordingRange.Read(temp.Path); });
+    }
+
     [Fact]
     public async Task Replacement_keeps_each_engine_and_repeated_runs_with_their_own_names()
     {

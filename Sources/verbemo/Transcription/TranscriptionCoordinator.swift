@@ -755,6 +755,7 @@ actor TranscriptionCoordinator {
         let selectedModel = pinned ? state.request.model : Config.diarizationModel()
         let selectedThreshold = pinned ? state.request.threshold : Config.diarizationThreshold()
         let currentMeta = try SessionMeta.read(from: dir)
+        let range = try TranscriptVersions.appliedRange(in: dir)
         guard let remote = currentMeta.tracks.first(where: {
             $0.speaker == "them" || $0.speaker == "speaker"
         }) else {
@@ -775,7 +776,7 @@ actor TranscriptionCoordinator {
               asr.optionsFingerprint == options else {
             throw DiarizationUnavailable(reason: "ASR model or options changed; use --again")
         }
-        try Self.validateCachedTracks(asr, meta: currentMeta, in: dir)
+        try Self.validateCachedTracks(asr, meta: currentMeta, in: dir, range: range)
         if track.originFile == remote.file,
            track.originChannel == remote.channel,
            let origin = track.originFingerprint,
@@ -783,7 +784,7 @@ actor TranscriptionCoordinator {
            try Self.originFingerprint(remote, in: dir) != origin {
             throw DiarizationUnavailable(reason: "source audio changed; use --again")
         }
-        let sourceURL = dir.appendingPathComponent("diarization-source-\(remote.speaker).caf")
+        let sourceURL = Self.sourceURL(for: remote.speaker, in: dir, range: range)
         let sourceFingerprint: String
         if FileManager.default.fileExists(atPath: sourceURL.path) {
             guard (try? sourceURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink)
@@ -811,7 +812,7 @@ actor TranscriptionCoordinator {
     /// remote side feeds clustering. A changed microphone cannot be carried
     /// forward under an unchanged remote-speaker fingerprint.
     private static func validateCachedTracks(
-        _ asr: DiarizationArtifacts.ASR, meta: SessionMeta, in dir: URL
+        _ asr: DiarizationArtifacts.ASR, meta: SessionMeta, in dir: URL, range: RecordingRange?
     ) throws {
         let fm = FileManager.default
         for cached in asr.tracks {
@@ -825,7 +826,7 @@ actor TranscriptionCoordinator {
                try originFingerprint(current, in: dir) != origin {
                 throw DiarizationUnavailable(reason: "recording audio changed; use --again")
             }
-            let durable = dir.appendingPathComponent("diarization-source-\(cached.speaker).caf")
+            let durable = Self.sourceURL(for: cached.speaker, in: dir, range: range)
             if fm.fileExists(atPath: durable.path) {
                 guard (try? durable.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink)
                         != true else { throw DiarizationAudioSource.SourceError.invalidPath }
@@ -902,6 +903,7 @@ actor TranscriptionCoordinator {
         }
         if !explicit && !Config.localDiarizationEnabled() { return false }
         let currentMeta = try SessionMeta.read(from: dir)
+        let range = try TranscriptVersions.appliedRange(in: dir)
         guard let track = currentMeta.tracks.first(where: {
             $0.speaker == "them" || $0.speaker == "speaker"
         }) else {
@@ -912,8 +914,8 @@ actor TranscriptionCoordinator {
         }
 
         let asr = DiarizationArtifacts.readASR(dir)
-        if let asr { try Self.validateCachedTracks(asr, meta: currentMeta, in: dir) }
-        let sourceFile = dir.appendingPathComponent("diarization-source-\(track.speaker).caf")
+        if let asr { try Self.validateCachedTracks(asr, meta: currentMeta, in: dir, range: range) }
+        let sourceFile = Self.sourceURL(for: track.speaker, in: dir, range: range)
         if (try? sourceFile.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
             throw DiarizationAudioSource.SourceError.invalidPath
         }
@@ -930,6 +932,15 @@ actor TranscriptionCoordinator {
                 throw DiarizationUnavailable(reason: state.reason!)
             }
         }
+        func prepareRemoteSource() throws -> DiarizationAudioSource.Prepared {
+            guard let range else { return try prepareSource(track, audio: dir, session: dir) }
+            let remoteMeta = SessionMeta(tracks: [track], title: currentMeta.title,
+                                         attendees: currentMeta.attendees, app: currentMeta.app)
+            let bounded = try RecordingRangeAudio.prepare(range, in: dir, meta: remoteMeta)
+            defer { bounded.removeAudio() }
+            return try prepareSource(bounded.meta.tracks[0], audio: bounded.directory,
+                                     session: dir, range: range)
+        }
         let source: DiarizationAudioSource.Prepared
         do {
             if let cachedTrack, FileManager.default.fileExists(atPath: sourceFile.path) {
@@ -940,10 +951,10 @@ actor TranscriptionCoordinator {
                 if (try? DiarizationAudioSource.verify(candidate)) != nil {
                     source = candidate
                 } else {
-                    source = try prepareSource(track, audio: dir, session: dir)
+                    source = try prepareRemoteSource()
                 }
             } else {
-                source = try prepareSource(track, audio: dir, session: dir)
+                source = try prepareRemoteSource()
             }
         } catch {
             state.status = .partial
@@ -1102,7 +1113,8 @@ actor TranscriptionCoordinator {
                 throw DiarizationUnavailable(reason: state.reason!)
             }
             let unchangedLocal = provisional.segments.filter { $0.speaker == "me" || knownSpeakers.contains($0.speaker) }
-            let segments = (unchangedLocal + result.segments).sorted { $0.start_ms < $1.start_ms }
+            let remote = range?.onRecordingClock(result.segments) ?? result.segments
+            let segments = (unchangedLocal + remote).sorted { $0.start_ms < $1.start_ms }
             let created = ISO8601DateFormatter().string(from: Date())
             let final = Transcript(engine: provisional.engine, model: provisional.model,
                                    created_at: created, segments: segments)
@@ -1191,13 +1203,13 @@ actor TranscriptionCoordinator {
             throw AlreadyTranscribed()
         }
 
-        var meta = try SessionMeta.read(from: dir)
-        let recordedMeta = meta
-        let known = meta.selecting(known: true)
-        meta = meta.selecting(known: false)
-        let hasOrdinary = !meta.tracks.isEmpty
+        let recordedMeta = try SessionMeta.read(from: dir)
         let replacingTranscript = TranscriptVersions.isRequested(dir)
         let request = try TranscriptVersions.readRequest(dir)
+        let range: RecordingRange?
+        if let request { range = request.range }
+        else { range = try TranscriptVersions.appliedRange(in: dir) }
+        let hasOrdinary = recordedMeta.tracks.contains { $0.participant == nil }
         // Upgrade legacy text markers before an await can observe changed settings.
         try request?.write(to: dir)
         if hasOrdinary, let selected = request?.diarization {
@@ -1259,12 +1271,21 @@ actor TranscriptionCoordinator {
             if !replacingTranscript { try diarization?.write(to: dir) }
         }
 
-        var audioDirectory = dir
+        let bounded = try range.map { try RecordingRangeAudio.prepare($0, in: dir, meta: recordedMeta) }
+        defer {
+            bounded?.removeAudio()
+            if range != nil { TranscriptionScratch.removeObsoleteRangeSources(in: dir) }
+        }
+        let inputDirectory = bounded?.directory ?? dir
+        let inputMeta = bounded?.meta ?? recordedMeta
+        let known = inputMeta.selecting(known: true)
+        var meta = inputMeta.selecting(known: false)
+        var audioDirectory = inputDirectory
         var cleaned: OfflineEchoAudio.Result?
         defer { cleaned?.removeAudio() }
         if Config.offlineEchoCancellation(),
            let mic = meta.track(for: "me"), let system = meta.track(for: "them") {
-            if let prepared = try await cancelEcho(in: dir, mic: mic, system: system) {
+            if let prepared = try await cancelEcho(in: dir, audio: inputDirectory, mic: mic, system: system) {
                 cleaned = prepared
                 audioDirectory = prepared.directory
                 meta = SessionMeta(tracks: [
@@ -1279,7 +1300,7 @@ actor TranscriptionCoordinator {
         if known.tracks.isEmpty, engine.name == "gigaam", let state = diarization, state.status == .pending {
             let giga = try await transcribeGigaAfterTurns(
                dir: dir, audio: audioDirectory, meta: meta, engine: engine,
-               state: state, cleaned: cleaned != nil,
+               state: state, cleaned: cleaned != nil, range: range,
                preservingCurrent: replacingTranscript)
             if giga.completed { return engine }
             diarization = giga.state
@@ -1298,7 +1319,7 @@ actor TranscriptionCoordinator {
                           (track.channel != nil || !TranscriptionInputs.holdsNoAudio(input))
                     else { continue }
                     preparedSources[track.speaker] = try prepareSource(
-                        track, audio: audioDirectory, session: dir)
+                        track, audio: audioDirectory, session: dir, range: range)
                 }
             } catch {
                 preparedSources.removeAll()
@@ -1355,10 +1376,11 @@ actor TranscriptionCoordinator {
         }
 
         if !known.tracks.isEmpty {
-            merged += try await TranscriptionInputs(session: dir, audio: dir, meta: known, engine: engine).perTrack()
+            merged += try await TranscriptionInputs(session: dir, audio: inputDirectory, meta: known, engine: engine).perTrack()
             merged.sort { $0.start_ms < $1.start_ms }
         }
 
+        if let range { merged = range.onRecordingClock(merged) }
         try Task.checkCancellation()
         guard merged.contains(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             throw EmptyTranscript()
@@ -1380,7 +1402,7 @@ actor TranscriptionCoordinator {
             do {
                 let prepared = try rawTracks.map { pair in
                     if let source = preparedSources[pair.track.speaker] { return source }
-                    return try self.prepareSource(pair.track, audio: audioDirectory, session: dir)
+                    return try self.prepareSource(pair.track, audio: audioDirectory, session: dir, range: range)
                 }
                 let options = Self.asrOptionsFingerprint(engine: engine)
                 let tracks = try zip(rawTracks, prepared).map { item in
@@ -1394,7 +1416,7 @@ actor TranscriptionCoordinator {
                         },
                         originFile: recorded?.file,
                         originChannel: recorded?.channel,
-                        sourceKind: audioDirectory == dir
+                        sourceKind: cleaned == nil
                             ? (pair.track.channel == nil ? "raw" : "archive") : "aec",
                         segments: pair.offsetApplied ? pair.segments
                             : Self.onSessionClock(pair.segments, clock: source.clock))
@@ -1442,8 +1464,8 @@ actor TranscriptionCoordinator {
 
         // The audio was recorded uncompressed so it would survive a crash, and
         // that only had to hold until the transcript existed. It does now, so
-        // the tracks become one stereo archive — or are deleted, if
-        // `keep_audio` is off.
+        // the usual retention policy can run. Once the user has set range
+        // markers, however, the full recording stays available for further edits.
         //
         // Before naming and summarizing rather than after, because both of
         // those want a language model and can sit for hours waiting for one,
@@ -1468,17 +1490,17 @@ actor TranscriptionCoordinator {
     /// before offline cancellation existed, and meta.json and the log say
     /// what was skipped and why.
     private func cancelEcho(
-        in dir: URL, mic: SessionMeta.Track, system: SessionMeta.Track
+        in dir: URL, audio: URL, mic: SessionMeta.Track, system: SessionMeta.Track
     ) async throws -> OfflineEchoAudio.Result? {
         let microphone = OfflineEchoAudio.Source(
-            url: dir.appendingPathComponent(mic.file), channel: mic.channel ?? 0, offsetMs: mic.offsetMs)
+            url: audio.appendingPathComponent(mic.file), channel: mic.channel ?? 0, offsetMs: mic.offsetMs)
         let reference = OfflineEchoAudio.Source(
-            url: dir.appendingPathComponent(system.file), channel: system.channel ?? 0, offsetMs: system.offsetMs)
+            url: audio.appendingPathComponent(system.file), channel: system.channel ?? 0, offsetMs: system.offsetMs)
         let factory = echoCanceller
         log(dir, "removing acoustic echo from a microphone copy before transcription")
         let worker = Task.detached(priority: .utility) {
             try OfflineEchoAudio.prepare(
-                microphone: microphone, system: reference, in: dir, cancellerFactory: factory)
+                microphone: microphone, system: reference, in: audio, cancellerFactory: factory)
         }
         let prepared: OfflineEchoAudio.Result
         do {
@@ -1506,20 +1528,24 @@ actor TranscriptionCoordinator {
         return prepared
     }
 
+    private static func sourceURL(for speaker: String, in session: URL, range: RecordingRange?) -> URL {
+        let prefix = range?.diarizationSourcePrefix ?? "diarization-source-"
+        return session.appendingPathComponent("\(prefix)\(speaker).caf")
+    }
+
     private func prepareSource(
-        _ track: SessionMeta.Track, audio: URL, session: URL
+        _ track: SessionMeta.Track, audio: URL, session: URL, range: RecordingRange? = nil
     ) throws -> DiarizationAudioSource.Prepared {
         let root = audio.standardizedFileURL.resolvingSymlinksInPath()
         let input = root.appendingPathComponent(track.file).standardizedFileURL.resolvingSymlinksInPath()
         guard input.path.hasPrefix(root.path + "/") else {
             throw DiarizationAudioSource.SourceError.invalidPath
         }
-        let destination = session.appendingPathComponent(
-            "diarization-source-\(track.speaker).caf")
+        let destination = Self.sourceURL(for: track.speaker, in: session, range: range)
         if (try? destination.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
             throw DiarizationAudioSource.SourceError.invalidPath
         }
-        let clock: DiarizationAudioSource.Clock = track.channel != nil || audio != session
+        let clock: DiarizationAudioSource.Clock = track.channel != nil || (audio != session && track.offsetMs == 0)
             ? .sessionAligned : .recorded(offsetMs: track.offsetMs)
         if case .recorded(let offsetMs) = clock {
             let duration = SessionState.value(session, "duration_seconds") as? Int
@@ -1569,7 +1595,7 @@ actor TranscriptionCoordinator {
     /// disjoint turns first and GigaAM recognizes those turns only.
     private func transcribeGigaAfterTurns(
         dir: URL, audio: URL, meta: SessionMeta, engine: TranscriptionEngine,
-        state initial: DiarizationState, cleaned: Bool,
+        state initial: DiarizationState, cleaned: Bool, range: RecordingRange?,
         preservingCurrent: Bool
     ) async throws -> (completed: Bool, state: DiarizationState) {
         guard let remote = meta.tracks.first(where: {
@@ -1579,7 +1605,7 @@ actor TranscriptionCoordinator {
         var state = initial
         let source: DiarizationAudioSource.Prepared
         do {
-            source = try prepareSource(remote, audio: audio, session: dir)
+            source = try prepareSource(remote, audio: audio, session: dir, range: range)
         } catch {
             state.status = .partial
             state.reason = "source unavailable: \(error)"
@@ -1662,7 +1688,7 @@ actor TranscriptionCoordinator {
                    (mic.channel != nil || !TranscriptionInputs.holdsNoAudio(micURL)) {
                     let micOnly = SessionMeta(tracks: [mic], title: meta.title,
                                               attendees: meta.attendees, app: meta.app)
-                    let preparedMic = try prepareSource(mic, audio: audio, session: dir)
+                    let preparedMic = try prepareSource(mic, audio: audio, session: dir, range: range)
                     micSource = preparedMic
                     micTracks = try await TranscriptionInputs(
                         session: dir, audio: audio, meta: micOnly, engine: engine)
@@ -1677,6 +1703,7 @@ actor TranscriptionCoordinator {
                                    : EchoFilter.dropEchoes(segments)
             }
             let echoesDropped = beforeEchoFilter - segments.count
+            if let range { segments = range.onRecordingClock(segments) }
             guard segments.contains(where: { !$0.text.trimmingCharacters(
                 in: .whitespacesAndNewlines).isEmpty }) else { throw EmptyTranscript() }
             var tracks = [DiarizationArtifacts.ASR.Track(
@@ -1687,7 +1714,7 @@ actor TranscriptionCoordinator {
                 },
                 originFile: recordedMeta.track(for: remote.speaker)?.file,
                 originChannel: recordedMeta.track(for: remote.speaker)?.channel,
-                sourceKind: audio == dir ? (remote.channel == nil ? "raw" : "archive") : "aec",
+                sourceKind: !cleaned ? (remote.channel == nil ? "raw" : "archive") : "aec",
                 segments: result.asr)]
             if let micSource {
                 tracks += try micTracks.map {
@@ -1699,7 +1726,7 @@ actor TranscriptionCoordinator {
                         },
                         originFile: recordedMeta.track(for: "me")?.file,
                         originChannel: recordedMeta.track(for: "me")?.channel,
-                        sourceKind: audio == dir ? (meta.track(for: "me")?.channel == nil
+                        sourceKind: !cleaned ? (meta.track(for: "me")?.channel == nil
                             ? "raw" : "archive") : "aec",
                         segments: $0.offsetApplied ? $0.segments
                             : Self.onSessionClock($0.segments, clock: micSource.clock))
