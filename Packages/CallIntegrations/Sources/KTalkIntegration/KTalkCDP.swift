@@ -15,6 +15,7 @@ actor KTalkCDP {
                 && page.user == nil && page.password == nil
         }
     }
+    private(set) var connection = KTalkConnection.checking
     private let space: URL?
     private let port: Int
     private let session: URLSession
@@ -74,6 +75,9 @@ actor KTalkCDP {
                 readings.append(reading)
             }
             guard !stopped else { return .init(participation: .unknown) }
+            if targets.isEmpty { connection = .waitingForSpace }
+            else if readings.allSatisfy({ $0.participation == .unknown && !$0.emptyWindow }) { connection = .unsupported }
+            else { connection = .connected }
             let active = readings.filter { $0.participation == .inCall }
             if !active.isEmpty { idleTargets = nil }
             if active.count > 1 { return .init(participation: .unknown) }
@@ -86,6 +90,7 @@ actor KTalkCDP {
             idleTargets = nil
             return .init(participation: .unknown)
         } catch {
+            connection = .unavailable
             for socket in sockets.values { socket.cancel(with: .goingAway, reason: nil) }
             sockets.removeAll()
             return .init(participation: .unknown)

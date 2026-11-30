@@ -1,4 +1,5 @@
 import AppKit
+import KTalkIntegration
 
 struct ActivityWork {
     let jobs: [ProcessingOperations.Snapshot]
@@ -38,6 +39,8 @@ struct ActivityAccess {
     var hasSelectedCalendar = true
     var directCallReady = false
     var accessibility: SetupPermissions.State? = nil
+    var ktalk: KTalkConnection? = nil
+    var ktalkCapture: String? = nil
 
     var denied: Bool {
         if microphone == .denied || calendar == .denied { return true }
@@ -90,6 +93,7 @@ final class ActivityStatusBar: NSStackView {
     private let systemAccess = NSButton()
     private let calendarAccess = NSButton()
     private let accessibilityAccess = NSButton()
+    private let ktalkConnection = NSButton()
     private let messages = NSButton()
     private let messagePopover = NSPopover()
     private var serviceViews: [NSView] = []
@@ -135,6 +139,7 @@ final class ActivityStatusBar: NSStackView {
             (microphoneAccess, "activity.microphone-access", #selector(microphoneClicked)),
             (systemAccess, "activity.system-access", #selector(systemClicked)),
             (calendarAccess, "activity.calendar-access", #selector(calendarSettings)),
+            (ktalkConnection, "activity.ktalk-connection", #selector(ktalkSettings)),
             (accessibilityAccess, "activity.accessibility-access", #selector(ktalkSettings)),
             (messages, "activity.messages", #selector(showMessages)),
             (recording, "activity.recording", #selector(recordingClicked)),
@@ -166,7 +171,7 @@ final class ActivityStatusBar: NSStackView {
         automatic.menu = menu
         automatic.target = self
         automatic.action = #selector(automaticClicked)
-        levels.setViews([microphoneAccess, mic, systemAccess, system, calendarAccess, accessibilityAccess], in: .center)
+        levels.setViews([microphoneAccess, mic, systemAccess, system, calendarAccess, accessibilityAccess, ktalkConnection], in: .center)
         levels.spacing = 4
         levels.setHuggingPriority(.required, for: .horizontal)
         for meter in [mic, system] { meter.widthAnchor.constraint(equalToConstant: 32).isActive = true }
@@ -280,13 +285,22 @@ final class ActivityStatusBar: NSStackView {
     func updateAccess(_ state: ActivityAccess) {
         let changed = accessState.microphone != state.microphone || accessState.systemAudio != state.systemAudio
             || accessState.calendar != state.calendar || accessState.directCallReady != state.directCallReady
-            || accessState.accessibility != state.accessibility
+            || accessState.accessibility != state.accessibility || accessState.ktalk != state.ktalk || accessState.ktalkCapture != state.ktalkCapture
         accessState = state
         automaticDestination = state.automaticDestination
         if changed || microphoneAccess.image == nil { refreshSources() }
     }
 
     private func refreshSources() {
+        ktalkConnection.isHidden = accessState.ktalk == nil
+        if let state = accessState.ktalk {
+            let detail = [state.detail, accessState.ktalkCapture].compactMap { $0 }.joined(separator: "\n")
+            source(ktalkConnection, symbol: state == .connected ? "checkmark.circle.fill" : "exclamationmark.circle",
+                   detail: detail, caution: state != .connected)
+            ktalkConnection.title = "KTalk"
+            ktalkConnection.imagePosition = .imageLeading
+            if state == .connected { ktalkConnection.contentTintColor = .systemGreen }
+        }
         accessibilityAccess.isHidden = accessState.accessibility == nil
         if let accessibility = accessState.accessibility {
             source(accessibilityAccess, symbol: "accessibility",
@@ -310,8 +324,8 @@ final class ActivityStatusBar: NSStackView {
                    : systemLost ? localised("System audio signal unavailable", "Сигнал звука системы недоступен") : parts[1],
                caution: SetupPermissions.needsSystemAudioTest(accessState.systemAudio) || systemLost)
         if accessState.directCallReady {
-            source(microphoneAccess, symbol: "person.wave.2", detail: localised("Your audio comes from KTalk; device access is only needed for fallback.", "Ваш звук поступает из KTalk; доступ к устройству нужен только для резерва."), caution: false)
-            source(systemAccess, symbol: "person.2.wave.2", detail: localised("Participant audio comes from KTalk; system capture is only needed for fallback.", "Звук участников поступает из KTalk; системный захват нужен только для резерва."), caution: false)
+            source(microphoneAccess, symbol: "person.wave.2", detail: accessState.ktalkCapture == nil ? localised("KTalk call detected. Direct microphone audio will be checked when recording starts.", "Обнаружен звонок Толка. Прямой звук микрофона будет проверен при записи.") : localised("Your audio comes from KTalk; device access is only needed for fallback.", "Ваш звук поступает из KTalk; доступ к устройству нужен только для резерва."), caution: false)
+            source(systemAccess, symbol: "person.2.wave.2", detail: accessState.ktalkCapture == nil ? localised("KTalk call detected. Participant tracks will be checked when recording starts.", "Обнаружен звонок Толка. Дорожки участников будут проверены при записи.") : localised("Participant audio comes from KTalk; system capture is only needed for fallback.", "Звук участников поступает из KTalk; системный захват нужен только для резерва."), caution: false)
         }
         calendarAccess.isHidden = accessState.calendar == nil
         if let calendar = accessState.calendar {

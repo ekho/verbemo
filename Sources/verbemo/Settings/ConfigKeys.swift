@@ -21,6 +21,7 @@ extension Config {
         case mcpEnabled = "mcp.enabled"
         case mcpPort = "mcp.port"
         case ktalkEnabled = "call_integrations.ktalk.enabled"
+        case ktalkLaunch = "call_integrations.ktalk.launch_on_start"
         case ktalkSpace = "call_integrations.ktalk.space_url"
         case ktalkAccessibility = "call_integrations.ktalk.accessibility"
         case onStop = "on_stop"

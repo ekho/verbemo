@@ -295,6 +295,10 @@ final class AppController {
     private let calendar: CalendarWatcher
     private let autoRecord: AutoRecordController
     private let callIntegrations = CallIntegrationMonitor()
+    private var ktalkLaunchTask: Task<Void, Never>?
+    private var ktalkLaunchError: String?
+    private enum KTalkLaunchRequest { case enable, startup }
+    private var pendingKTalkLaunch: KTalkLaunchRequest?
     private var session: RecordingSession?
     private var recordingCleanup: Task<Void, Never>?
     /// Whether a meeting is being recorded. The session itself stays private —
@@ -432,6 +436,10 @@ final class AppController {
             self.window.bringToFront()
         }
         menuBar.onImport = { [weak self] in self?.chooseMediaToImport() }
+        menuBar.onShowKTalk = { [weak self] in
+            self?.window.navigate(.ktalk)
+            self?.window.bringToFront()
+        }
         menuBar.onShowSettings = { [weak self] in self?.showSettings() }
         menuBar.onShowSetup = { [weak self] in self?.showSetup() }
         window.onCheckForUpdates = { [weak self] in self?.checkForUpdates() }
@@ -480,6 +488,8 @@ final class AppController {
         window.updateLivePreference(enabled: Config.liveTranscriptionEnabled())
         if Config.showWindowAtLaunch(), !SetupState.isPending { window.show() }
 
+        window.settings.onKTalkEnabledWithLaunchConsent = { [weak self] in self?.pendingKTalkLaunch = .enable }
+        window.settings.onKTalkLaunch = { [weak self] restart in self?.launchKTalk(restart: restart) }
         autoRecord.currentSession = { [weak self] in self?.session }
         callIntegrations.onChange = { [weak self] observations in
             self?.autoRecord.observeCallBoundary(observations)
@@ -531,6 +541,7 @@ final class AppController {
                 self?.showConfigProblems()
                 // auto_record.enabled is written by Settings, the setup form,
                 // the menu and the status window alike, and obeyed from here.
+                self?.callIntegrations.reloadConfiguration()
                 self?.autoRecord.reloadSettings()
                 self?.showAutoRecord()
                 self?.mcp.refresh()
@@ -569,7 +580,8 @@ final class AppController {
         // permission sent an existing installation back to setup. Watching a
         // call must not wait for that window or for a calendar permission
         // prompt. The watcher itself waits for an already-granted microphone.
-        callIntegrations.start(providers: CallIntegrationMonitor.configuredProviders())
+        pendingKTalkLaunch = Config.ktalkIntegration().enabled && Config.flag(.ktalkLaunch, in: Config.raw()) ? .startup : nil
+        callIntegrations.reloadConfiguration()
         autoRecord.start()
         showAutoRecord()
         if SetupState.isPending {
@@ -792,6 +804,7 @@ final class AppController {
         mcp.stopAdmission()
         ticker?.invalidate(); ticker = nil
         autoRecord.stop()
+        ktalkLaunchTask?.cancel()
         callIntegrations.stopAdmission()
         network?.stop(); network = nil
         settingsApplier = nil
@@ -861,9 +874,40 @@ final class AppController {
         showAutoRecord()
     }
 
+    private var ktalkLaunchAllowed: Bool {
+        !isStopping && session == nil && !callIntegrations.observations.contains { $0.participation == .inCall }
+            && Config.ktalkIntegration().enabled
+    }
+
+    private func launchKTalk(restart: Bool) {
+        guard ktalkLaunchTask == nil, ktalkLaunchAllowed else { return }
+        ktalkLaunchError = nil
+        ktalkLaunchTask = Task { [weak self] in
+            guard let self else { return }
+            defer { ktalkLaunchTask = nil; if !isStopping { showAutoRecord() } }
+            do {
+                try await KTalkSetup.launch(restart: restart) { !Task.isCancelled && self.ktalkLaunchAllowed }
+            } catch is CancellationError {
+                return
+            } catch { ktalkLaunchError = error.localizedDescription }
+        }
+    }
+
     private func showAutoRecord() {
         let automatic = Config.autoRecord()
         let ktalk = Config.ktalkIntegration()
+        let connection = ktalk.enabled ? callIntegrations.connection : nil
+        if !ktalk.enabled {
+            pendingKTalkLaunch = nil
+            ktalkLaunchError = nil
+            ktalkLaunchTask?.cancel()
+        } else if pendingKTalkLaunch == .startup && !Config.flag(.ktalkLaunch, in: Config.raw()) {
+            pendingKTalkLaunch = nil
+        }
+        if pendingKTalkLaunch != nil, let connection, connection != .checking, connection != .missingSpace {
+            pendingKTalkLaunch = nil
+            if connection == .notRunning { launchKTalk(restart: false) }
+        }
         let accessibility = SetupPermissions.accessibility()
         let calendarPermission = SetupPermissions.calendar()
         let access = ActivityAccess(
@@ -874,8 +918,14 @@ final class AppController {
             micActivity: automatic.micActivity, autoCalendar: automatic.calendar,
             hasSelectedCalendar: !automatic.calendar || automatic.micActivity || !calendar.selectedCalendars().isEmpty,
             directCallReady: session.map { $0.captureSource == .direct } ?? callIntegrations.directCallReady,
-            accessibility: ktalk.enabled && ktalk.accessibility ? accessibility : nil)
-        window.settings.updateKTalkStatus(session?.captureSource.title ?? callIntegrations.statusText)
+            accessibility: ktalk.enabled && ktalk.accessibility ? accessibility : nil,
+            ktalk: connection, ktalkCapture: session?.captureSource.title)
+        let restartBlocked = connection == .portClosed && !ktalkLaunchAllowed
+        let status = [connection?.detail ?? callIntegrations.statusText, session?.captureSource.title,
+                      restartBlocked ? localised("Restart is available after the call and recording end.", "Перезапуск доступен после окончания встречи и записи.") : nil,
+                      connection == .connected ? nil : ktalkLaunchError].compactMap { $0 }.joined(separator: "\n")
+        menuBar.updateKTalk(connection?.detail)
+        window.settings.updateKTalkStatus(status, connection: connection, busy: ktalkLaunchTask != nil, blocked: !ktalkLaunchAllowed)
         window.settings.updateAccessibility(accessibility)
         let decision = autoRecord.enabled ? access.automaticBlockReason ?? autoRecord.notice?.title ?? autoRecord.lastDecision : nil
         menuBar.updateAutoRecord(enabled: autoRecord.enabled, notice: autoRecord.notice)

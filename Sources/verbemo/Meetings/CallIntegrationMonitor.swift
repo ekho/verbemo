@@ -11,14 +11,26 @@ final class CallIntegrationMonitor {
     private var providers: [any CallIntegration] = []
     private var accepting = false
 
+    private var configuration: (enabled: Bool, space: String, accessibility: Bool)?
+    private(set) var connection: KTalkConnection?
+    func reloadConfiguration() {
+        let next = Config.ktalkIntegration()
+        if let configuration, configuration == next { return }
+        configuration = next
+        stopAdmission()
+        tasks.removeAll()
+        connection = next.enabled ? .checking : nil
+        start(providers: Self.configuredProviders())
+    }
+
     static func configuredProviders() -> [any CallIntegration] {
         let settings = Config.ktalkIntegration()
         guard settings.enabled else { return [] }
         let text = settings.space
         let url = text.isEmpty ? nil : URL(string: text)
         let provider = (text.isEmpty || url != nil ? try? KTalkIntegration(spaceURL: url,
-                accessibilityEnabled: settings.accessibility) : nil)
-            ?? (try! KTalkIntegration(accessibilityEnabled: settings.accessibility))
+                accessibilityEnabled: settings.accessibility, listener: KTalkListener()) : nil)
+            ?? (try! KTalkIntegration(accessibilityEnabled: settings.accessibility, listener: KTalkListener()))
         return [provider]
     }
 
@@ -32,7 +44,9 @@ final class CallIntegrationMonitor {
             tasks.append(Task { [weak self] in
                 while !Task.isCancelled {
                     let value = await provider.observe()
+                    let state = await (provider as? KTalkIntegration)?.connection
                     guard !Task.isCancelled, let self, accepting else { break }
+                    if let state { connection = state }
                     observations.removeAll { $0.integrationID == value.integrationID }
                     observations.append(value)
                     onChange?(observations)
@@ -67,8 +81,12 @@ final class CallIntegrationMonitor {
         let candidate = Self.directCandidate(in: observations)
         let id = candidate?.integrationID == observation.integrationID && candidate?.call?.id == observation.call?.id
             ? candidate?.call?.id : nil
+        let unavailable = connection
         return {
-            guard let id else { throw CallAudioFailure.unavailable }
+            guard let id else {
+                if let unavailable, unavailable != .connected { throw unavailable }
+                throw CallAudioFailure.unavailable
+            }
             return try await provider.makeAudioCapture(for: id)
         }
     }

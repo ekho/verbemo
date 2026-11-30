@@ -1,4 +1,5 @@
 import AppKit
+import KTalkIntegration
 
 /// Settings pages hosted by the application's Journal window.
 @MainActor
@@ -15,7 +16,45 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
         didSet { mcpSettings.controller = mcp }
     }
     private let ktalkStatus = NSTextField(wrappingLabelWithString: localised("Waiting for call information", "Ожидание сведений о звонке"))
-    func updateKTalkStatus(_ text: String) { ktalkStatus.stringValue = text }
+    private let ktalkAction = NSButton()
+    private var connection: KTalkConnection?
+    var onKTalkEnabledWithLaunchConsent: (() -> Void)?
+    var onKTalkLaunch: ((_ restart: Bool) -> Void)?
+    func updateKTalkStatus(_ text: String, connection: KTalkConnection? = nil, busy: Bool = false, blocked: Bool = false) {
+        self.connection = connection
+        ktalkStatus.stringValue = text
+        ktalkStatus.setAccessibilityLabel(text)
+        ktalkAction.isHidden = connection != .portClosed && connection != .notRunning
+        ktalkAction.isEnabled = !busy && !blocked
+        ktalkAction.title = connection == .portClosed
+            ? localised("Restart KTalk with direct audio…", "Перезапустить Толк с прямым звуком…")
+            : localised("Open KTalk with direct audio…", "Открыть Толк с прямым звуком…")
+    }
+
+    private func confirmKTalk(_ title: String, detail: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: localised("Continue", "Продолжить"))
+        alert.addButton(withTitle: localised("Cancel", "Отмена"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private var diagnosticNotice: String {
+        localised("While KTalk runs, other processes on this Mac can access its session through local port 9333.",
+                  "Пока Толк работает, другие процессы на этом Mac смогут обращаться к его сессии через локальный порт 9333.")
+    }
+
+    @objc private func launchKTalk() {
+        let restart = connection == .portClosed
+        var detail = diagnosticNotice
+        if restart {
+            detail += "\n" + localised("A call might be active even if Verbemo cannot detect it. Continue only after leaving the meeting.",
+                                       "Толк может быть на встрече, даже если Verbemo её не распознал. Продолжайте только после выхода из встречи.")
+        }
+        guard confirmKTalk(ktalkAction.title, detail: detail) else { return }
+        onKTalkLaunch?(restart)
+    }
     var requestAccessibility: () -> Void = { SetupPermissions.requestAccessibility() }
     private let accessibilityAccess = AccessRow(
         title: localised("Accessibility", "Универсальный доступ"),
@@ -223,7 +262,11 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
                 fallback.font = SetupLayout.detailFont
                 fallback.textColor = StudioStyle.muted
                 fallback.maximumNumberOfLines = 0
-                let help = SetupLayout.box([SetupLayout.row(title: ktalkStatus), SetupLayout.row(title: fallback)])
+                ktalkAction.target = self
+                ktalkAction.action = #selector(launchKTalk)
+                ktalkAction.identifier = .init("ktalk.launch")
+                ktalkAction.isHidden = true
+                let help = SetupLayout.box([SetupLayout.row(title: ktalkStatus), ktalkAction, SetupLayout.row(title: fallback)])
                 for view in [ktalkStatus, fallback] { view.widthAnchor.constraint(equalTo: help.widthAnchor, constant: -38).isActive = true }
                 form.addArrangedSubview(help)
                 help.widthAnchor.constraint(equalTo: form.widthAnchor, constant: -48).isActive = true
@@ -857,12 +900,47 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
             }
         }
         if entry.path.first == "cleanup" { operationNotice = "" }
+        var launchWhenClosed = false
+        if entry.path == Config.Key.ktalkEnabled.path, case .set(let value) = resolution, value as? Bool == true {
+            let alert = NSAlert()
+            alert.messageText = localised("Set up KTalk direct audio?", "Настроить прямой звук Толка?")
+            alert.informativeText = diagnosticNotice + "\n" + localised(
+                "Verbemo will open KTalk if it is closed. An open KTalk requires a separate restart confirmation.",
+                "Verbemo откроет Толк, если он закрыт. Для перезапуска открытого Толка потребуется отдельное подтверждение.")
+            alert.addButton(withTitle: localised("Set up direct audio", "Настроить прямой звук"))
+            alert.addButton(withTitle: localised("Enable detection only", "Включить без запуска"))
+            alert.addButton(withTitle: localised("Cancel", "Отмена"))
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: launchWhenClosed = true
+            case .alertSecondButtonReturn: break
+            default: refresh(); return
+            }
+        }
+        if entry.path == Config.Key.ktalkLaunch.path, case .set(let value) = resolution, value as? Bool == true {
+            guard Config.ktalkIntegration().enabled else {
+                operationNotice = localised("Enable KTalk integration first.", "Сначала включите интеграцию с Толком.")
+                refresh(); return
+            }
+            guard confirmKTalk(localised("Start KTalk with Verbemo at login?", "Запускать Толк вместе с Verbemo при входе?"), detail: diagnosticNotice + "\n" + localised("This also enables Verbemo’s login item. You can change it under General.", "Будет включён и автозапуск Verbemo. Его можно изменить в основных настройках.")) else { refresh(); return }
+            do {
+                let status = LoginItem.status() == .notRegistered ? try LoginItem.register() : LoginItem.status()
+                if status == .needsApproval { LoginItem.openSettings() }
+                if status == .unavailable { throw KTalkSetup.SetupError(localised("Install Verbemo in Applications first.", "Сначала установите Verbemo в Программы.")) }
+                operationNotice = ""
+            } catch { operationNotice = error.localizedDescription; refresh(); return }
+        }
 
 
         switch resolution {
         case .set(let value): Config.update(path: entry.path, value: value)
         case .clear: Config.update(path: entry.path, value: nil)
         case .invalid: return
+        }
+
+        if launchWhenClosed && Config.ktalkIntegration().enabled { onKTalkEnabledWithLaunchConsent?() }
+        if entry.path == Config.Key.ktalkEnabled.path, !Config.ktalkIntegration().enabled {
+            Config.update(path: Config.Key.ktalkLaunch.path, value: nil)
+            operationNotice = localised("Quit KTalk to close an open diagnostic port.", "Чтобы закрыть открытый диагностический порт, завершите Толк.")
         }
 
         if entry.needsRestart {

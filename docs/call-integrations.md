@@ -18,7 +18,7 @@ Providers own their transport lifecycle and must return unknown on failure.
 
 Set `call_integrations.ktalk.enabled` to true and, for CDP, set `space_url` to an
 exact HTTPS space origin. Settings have their own **KTalk integration** /
-**Интеграция с KTalk** page and require restarting Verbemo. Accessibility
+**Интеграция с KTalk** page and take effect immediately. Accessibility
 permission is optional. Its permission row shows the current macOS grant and
 provides an **Allow…** action that requests access and opens the appropriate
 System Settings pane. Grant the permission there; Verbemo refreshes the state
@@ -27,10 +27,14 @@ when returning to the app and during its regular status updates.
 When KTalk integration and Accessibility detection are enabled, the status bar
 also shows an Accessibility icon. Missing access is highlighted; clicking it
 opens KTalk settings. Checking or displaying the state never requests access.
-The adapter never opens a debug port, changes installed KTalk files, reads session
-tokens, joins a call, or requests system permission automatically. To use CDP,
-fully quit KTalk and explicitly start it with the diagnostic flags used in the
-research:
+The connection indicator in Settings and the status bar follows the configured
+space. It confirms a KTalk-owned loopback listener and a successful call-data
+query. Recording source is shown separately. Open or restart KTalk from Settings
+after leaving any meeting. The launch confirmation explains the local session
+access. Optional startup uses Verbemo’s existing macOS login item. Turn off
+KTalk’s own automatic launch in its Other settings to avoid a startup race.
+Disabling integration stops observation; quit KTalk to close its listener.
+The equivalent manual launch after quitting KTalk is:
 
 ```sh
 open -a '/Applications/Толк.app' --args --remote-debugging-address=127.0.0.1 --remote-debugging-port=9333
