@@ -208,7 +208,7 @@ struct CallIntegrationRecordingTests {
         settings.calendar = false
         settings.startDelay = 0
         let calendar = FakeCalendar()
-        calendar.meetings = [.meeting(id: "scheduled-first-room", start: now)]
+        calendar.meetings = [FakeCalendar.meeting(id: "scheduled-first-room", start: now)]
         var reading = observation(date: now, id: "first")
         var active: RecordingSession?
         var sessions: [RecordingSession] = []
