@@ -182,6 +182,24 @@ struct CallIntegrationRecordingTests {
         #expect(stops == ["call-changed"])
     }
 
+    @Test func switchingObservationSourcesKeepsDetectingRoomChangesWithoutAddresses() {
+        let now = Date()
+        var reading = observation(date: now, id: "conference")
+        let session = FakeAutoSession(startedAt: now, trigger: .micActivity)
+        session.integrationCall = reading
+        let controller = AutoRecordController(settings: .init(), calendar: nil, now: { now })
+        controller.currentSession = { session }
+        var stops: [String] = []
+        controller.stopRecording = { stops.append($0) }
+        reading.source = .accessibility
+        reading.call?.id = "window-A"
+        controller.observeCallBoundary([reading])
+        #expect(stops.isEmpty)
+        reading.call?.id = "window-B"
+        controller.observeCallBoundary([reading])
+        #expect(stops == ["call-changed"])
+    }
+
     @Test func roomSwitchWritesTwoRecordingsWithTheirOwnMeetingContext() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

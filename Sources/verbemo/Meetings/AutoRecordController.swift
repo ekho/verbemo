@@ -128,7 +128,8 @@ final class AutoRecordController {
     private var trackedCall: CallObservation?
     private var pendingCallID: String?
     private weak var boundarySession: (any AutoRecordedSession)?
-    private var boundaryCall: CallObservation?
+    private var roomURL: URL?
+    private var roomBySource: [CallObservationSource: CallInfo] = [:]
     private var sawCallExit = false
     private var handoff: (integration: String, previousEvent: CalendarWatcher.Meeting?)?
     private var callUnknown = false
@@ -373,41 +374,46 @@ final class AutoRecordController {
     /// room must never update the old recording's title or participants.
     func observeCallBoundary(_ observations: [CallObservation]) {
         guard enabled, handoff == nil, let session = currentSession?(), session.trigger != .manual else { return }
+        guard let original = session.integrationCall ?? trackedCall, let originalCall = original.call else { return }
         if boundarySession !== session {
             boundarySession = session
-            boundaryCall = nil
+            roomURL = originalCall.url
+            roomBySource.removeAll()
+            if let source = original.source { roomBySource[source] = originalCall }
             sawCallExit = false
         }
-        guard let original = boundaryCall ?? session.integrationCall ?? trackedCall,
-              let value = observations.first(where: { $0.integrationID == original.integrationID }),
+        guard let value = observations.first(where: { $0.integrationID == original.integrationID }),
               (0...5).contains(now().timeIntervalSince(value.observedAt)) else { return }
         if value.participation == .idle {
             sawCallExit = true
             return
         }
-        guard value.participation == .inCall, let previous = original.call, let next = value.call else { return }
+        guard value.participation == .inCall, let source = value.source, let next = value.call else { return }
 
         // Prefer the room address: AX can reuse a window across rooms and
         // the application can replace its conference or window ID on rejoin.
         let changed: Bool
-        if let previousURL = previous.url, let nextURL = next.url {
+        if let previousURL = roomURL, let nextURL = next.url {
             changed = previousURL.host?.lowercased() != nextURL.host?.lowercased()
                 || previousURL.path.split(separator: "/") != nextURL.path.split(separator: "/")
-        } else if original.source == value.source, value.source != nil {
+        } else if let previous = roomBySource[source] {
             let previousID = previous.participationID ?? previous.id
             let nextID = next.participationID ?? next.id
-            let rejoinedWithoutAddress = sawCallExit && previous.url == nil && next.url == nil
+            let rejoinedWithoutAddress = sawCallExit && roomURL == nil && next.url == nil
                 && previous.participationID == nil && next.participationID == nil
             changed = !previousID.isEmpty && !nextID.isEmpty && (previousID != nextID || rejoinedWithoutAddress)
         } else {
-            return
+            // No comparable identity on the first sample from this source.
+            // Remember it so a subsequent change within that source is visible.
+            changed = false
         }
         sawCallExit = false
         if changed {
             handoff = (value.integrationID, currentEvent)
             stop("call-changed")
-        } else if next.url != nil || previous.url == nil {
-            boundaryCall = value
+        } else {
+            roomBySource[source] = next
+            if let url = next.url { roomURL = url }
         }
     }
 
