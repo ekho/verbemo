@@ -12,14 +12,21 @@ final class CallIntegrationMonitor {
     private var accepting = false
 
     private var configuration: (enabled: Bool, space: String, accessibility: Bool)?
-    private(set) var connection: KTalkConnection?
+    private var lastConnection: KTalkConnection?
+    var connection: KTalkConnection? {
+        if lastConnection == .connected,
+           !observations.contains(where: { $0.integrationID == "ktalk" && (0...5).contains(Date().timeIntervalSince($0.observedAt)) }) {
+            return .unavailable
+        }
+        return lastConnection
+    }
     func reloadConfiguration() {
         let next = Config.ktalkIntegration()
         if let configuration, configuration == next { return }
         configuration = next
         stopAdmission()
         tasks.removeAll()
-        connection = next.enabled ? .checking : nil
+        lastConnection = next.enabled ? .checking : nil
         start(providers: Self.configuredProviders())
     }
 
@@ -46,7 +53,7 @@ final class CallIntegrationMonitor {
                     let value = await provider.observe()
                     let state = await (provider as? KTalkIntegration)?.connection
                     guard !Task.isCancelled, let self, accepting else { break }
-                    if let state { connection = state }
+                    if let state { lastConnection = state }
                     observations.removeAll { $0.integrationID == value.integrationID }
                     observations.append(value)
                     onChange?(observations)

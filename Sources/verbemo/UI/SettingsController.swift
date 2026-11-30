@@ -908,7 +908,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
                 "Verbemo will open KTalk if it is closed. An open KTalk requires a separate restart confirmation.",
                 "Verbemo откроет Толк, если он закрыт. Для перезапуска открытого Толка потребуется отдельное подтверждение.")
             alert.addButton(withTitle: localised("Set up direct audio", "Настроить прямой звук"))
-            alert.addButton(withTitle: localised("Enable detection only", "Включить без запуска"))
+            alert.addButton(withTitle: localised("Enable without launching KTalk", "Включить без запуска"))
             alert.addButton(withTitle: localised("Cancel", "Отмена"))
             switch alert.runModal() {
             case .alertFirstButtonReturn: launchWhenClosed = true

@@ -24,9 +24,9 @@ enum KTalkSetup {
     static let bundleID = "kontur.talk"
 
     static func launch(restart: Bool, allowed: @escaping @MainActor () -> Bool,
-                       inspect: () async -> KTalkConnection = { await KTalkListener().inspect(beforeLaunch: true) },
-                       quit: () async throws -> Void = quitKTalk,
-                       open: () async throws -> Void = openKTalk) async throws {
+                       inspect: @MainActor () async -> KTalkConnection = { await KTalkListener().inspect(beforeLaunch: true) },
+                       quit: @MainActor () async throws -> Void = quitKTalk,
+                       open: @MainActor () async throws -> Void = openKTalk) async throws {
         let state = await inspect()
         guard allowed() else { throw CancellationError() }
         if state == .portClosed && restart {
