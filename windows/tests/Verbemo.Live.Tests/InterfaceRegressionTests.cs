@@ -98,8 +98,25 @@ public sealed class InterfaceRegressionTests
                 grid.ItemsSource = new[] { row };
                 grid.SelectedItem = row;
                 await (Task)typeof(RecordingsWindow).GetMethod("ShowSelectedAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null)!;
+                // The fixture keeps the library hidden. Give WPF a native owner for its modal sheet.
+                new WindowInteropHelper(window).EnsureHandle();
+                const string instruction = "Skip the opening greetings.";
+                var confirmation = window.Dispatcher.InvokeAsync(() =>
+                {
+                    var dialog = Assert.Single(window.OwnedWindows.OfType<SummaryInstructionDialog>());
+                    try
+                    {
+                        var controls = Descendants((DependencyObject)dialog.Content).ToArray();
+                        Assert.Single(controls.OfType<SummaryInstructionField>()).Box.Text = instruction;
+                        controls.OfType<Button>().Single(button => button.IsDefault)
+                            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    finally { if (dialog.IsVisible) dialog.Close(); }
+                }, DispatcherPriority.ContextIdle);
                 await (Task)typeof(RecordingsWindow).GetMethod("PerformAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, new object[] { MeetingAction.RegenerateSummary })!;
+                await confirmation;
                 Assert.Equal(1, fixture.Calls);
+                Assert.Contains(instruction, Assert.Single(fixture.Prompts));
                 Assert.NotEmpty(RecordingActionsTests.Field<TextBlock>(window, "problem").Text);
                 Assert.Equal("Old summary", File.ReadAllText(Path.Combine(fixture.Directory, "summary.md")));
             }

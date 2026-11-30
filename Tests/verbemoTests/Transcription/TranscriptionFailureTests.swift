@@ -81,6 +81,28 @@ struct TranscriptionFailureTests {
         #expect(!SessionClaim.isHeld(free))
     }
 
+    @Test("A retired range job preserves raw audio and still removes provider scratch")
+    func retirementPreservesSourceWhileApplyingOrResettingMarkers() throws {
+        let recordings = try TestRecordings()
+        defer { recordings.remove() }
+        let range = RecordingRange(startMs: 100, endMs: 200)
+        for resetting in [false, true] {
+            let dir = try recordings.session(resetting ? "reset" : "initial")
+            let recording = dir.appendingPathComponent("mic.caf")
+            let bytes = try Data(contentsOf: recording)
+            if resetting { try SessionState.amend(dir, with: [SessionState.Key.preserveAudioForRange: true]) }
+            try TranscriptVersions.Request(engine: "parakeet", diarization: nil,
+                                           range: resetting ? nil : range).write(to: dir)
+            let scratch = dir.appendingPathComponent(RecordingRangeAudio.folderPrefix + "retired")
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+            #expect(TranscriptionFailurePolicy.record(Refused(), for: dir, engine: nil) == .retired)
+            #expect(try Data(contentsOf: recording) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("audio.m4a").path))
+            #expect(!FileManager.default.fileExists(atPath: scratch.path))
+            #expect(!SessionClaim.isHeld(dir))
+        }
+    }
+
     /// A model that would not download used to fail every meeting in the
     /// queue once each, restart the download from nothing for each of them,
     /// and retire all of them on the third launch.

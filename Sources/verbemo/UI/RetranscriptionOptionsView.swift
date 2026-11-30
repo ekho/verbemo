@@ -6,11 +6,15 @@ import AppKit
     let diarizationPicker = NSPopUpButton()
     let status = NSTextField(wrappingLabelWithString: "")
     var onValidation: ((Bool) -> Void)?
+    private let range: RecordingRange?
+    private let summaryInstruction: String?
     private let session: URL
     private var validation: Task<Void, Never>?
     private(set) var request: TranscriptVersions.Request?
 
-    init(session: URL, engine: String?) {
+    init(session: URL, engine: String?, range: RecordingRange? = nil, summaryInstruction: String? = nil) {
+        self.range = range
+        self.summaryInstruction = summaryInstruction
         self.session = session
         super.init(frame: NSRect(x: 0, y: 0, width: 410, height: 178))
         orientation = .vertical
@@ -55,11 +59,11 @@ import AppKit
         let engine = enginePicker.selectedItem?.representedObject as? String
             ?? EngineResolver.configuredEngine(for: session)
         let selection = diarizationPicker.indexOfSelectedItem
-        if selection == 0 { return .capture(engine: engine) }
+        if selection == 0 { return .capture(engine: engine, range: range, summaryInstruction: summaryInstruction) }
         let model = selection > 1 ? DiarizationModel.allCases[selection - 2] : nil
         return .init(engine: engine, diarization: model.map {
             .init(engine: engine, threshold: Config.diarizationThreshold(), explicit: true, model: $0)
-        })
+        }, range: range, summaryInstruction: summaryInstruction)
     }
 
     @objc func changed() {

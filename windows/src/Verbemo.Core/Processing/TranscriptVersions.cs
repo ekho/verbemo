@@ -6,6 +6,8 @@ namespace Verbemo.Core.Processing;
 public sealed record TranscriptVersion(string Directory, string Engine, DateTimeOffset CreatedAt, ProcessingStep State, bool IsCurrent = false)
 {
     public string EngineName => EngineResolver.DisplayName(Engine);
+    public TranscriptionRequest? Request { get; init; }
+    public RecordingRange Range => Request?.Range ?? RecordingRange.Full;
 }
 
 /// <summary>Completed transcripts remain readable when another engine is requested.</summary>
@@ -67,10 +69,14 @@ public static class TranscriptVersions
         var requested = Path.Combine(directory, RequestFile);
         if (File.Exists(requested))
         {
-            var engine = (await File.ReadAllTextAsync(requested, cancellationToken).ConfigureAwait(false)).Trim();
+            TranscriptionRequest? request;
+            try { request = TranscriptionRequest.Read(directory); }
+            catch (Exception exception) when (exception is JsonException or InvalidDataException) { return versions; }
+            if (request is null) return versions;
             var state = File.Exists(Path.Combine(directory, "transcribe.failed")) ? ProcessingStep.Failed
                 : File.Exists(Path.Combine(directory, "transcribe.deferred")) ? ProcessingStep.Deferred : ProcessingStep.Pending;
-            versions.Add(new TranscriptVersion(directory, engine, File.GetLastWriteTimeUtc(requested), state));
+            versions.Add(new TranscriptVersion(directory, request.Engine, File.GetLastWriteTimeUtc(requested), state)
+                { Request = request });
         }
         return versions;
 
@@ -89,7 +95,8 @@ public static class TranscriptVersions
                     var id = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(transcript, cancellationToken).ConfigureAwait(false)));
                     versions.RemoveAll(version => Path.GetFileName(version.Directory) == id);
                 }
-                versions.Add(new TranscriptVersion(path, engine, document.CreatedAt, ProcessingStep.Done, current));
+                versions.Add(new TranscriptVersion(path, engine, document.CreatedAt, ProcessingStep.Done, current)
+                    { Request = document.Request });
             }
             catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
             {

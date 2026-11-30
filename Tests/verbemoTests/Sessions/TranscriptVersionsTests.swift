@@ -16,6 +16,52 @@ struct TranscriptVersionsTests {
             includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
     }
 
+    @Test("Each transcript version keeps its own range; an explicit full recording clears the markers")
+    func rangeBelongsToCommittedVersion() throws {
+        let recordings = try TestRecordings(); defer { recordings.remove() }
+        let dir = try recordings.session("range-versions")
+        try first(dir)
+        let range = RecordingRange(startMs: 1_250, endMs: 3_500)
+        let request = TranscriptVersions.Request(engine: "whisper", diarization: nil, range: range,
+            summaryInstruction: "  Omit the warm-up.\n")
+        #expect(PostProcessor.markForRetranscription(dir, request: request))
+        #expect(try TranscriptVersions.appliedRange(in: dir) == nil)
+        #expect(TranscriptVersions.appliedSummaryInstruction(in: dir) == nil)
+        #expect(try TranscriptVersions.readRequest(dir)?.range == range)
+        let clipped = Transcript(engine: "whisper", model: "test", created_at: "2026-11-30T10:00:00Z",
+            segments: [.init(speaker: "me", start_ms: 1250, end_ms: 3000, text: "Middle")])
+        try TranscriptVersions.commit(clipped, to: dir)
+        #expect(try TranscriptVersions.appliedRange(in: dir) == range)
+        #expect(TranscriptVersions.appliedSummaryInstruction(in: dir) == "Omit the warm-up.")
+        #expect(PostProcessor.markForRetranscription(dir))
+        #expect(try TranscriptVersions.readRequest(dir)?.range == range)
+        #expect(try TranscriptVersions.readRequest(dir)?.summaryInstruction == "Omit the warm-up.")
+        #expect(PostProcessor.markForRetranscription(dir, request: .init(engine: "whisper", diarization: nil)))
+        let full = Transcript(engine: "whisper", model: "test", created_at: "2026-11-30T10:05:00Z",
+            segments: [.init(speaker: "me", start_ms: 0, end_ms: 3500, text: "Full recording")])
+        try TranscriptVersions.commit(full, to: dir)
+        #expect(try TranscriptVersions.appliedRange(in: dir) == nil)
+        #expect(TranscriptVersions.appliedSummaryInstruction(in: dir) == nil)
+        #expect(SessionState.value(dir, SessionState.Key.preserveAudioForRange) as? Bool == true)
+        let archived = try #require(archives(dir).first { PostProcessor.readTranscript($0)?.created_at == clipped.created_at })
+        #expect(try TranscriptVersions.appliedRange(in: archived) == range)
+        #expect(TranscriptVersions.appliedSummaryInstruction(in: archived) == "Omit the warm-up.")
+    }
+
+    @Test("An invalid saved range fails before recognition instead of selecting the whole recording")
+    func invalidRangeIsRejected() throws {
+        let recordings = try TestRecordings(); defer { recordings.remove() }
+        let dir = try recordings.session("invalid-range")
+        for (start, end) in [(-1, 500), (500, 500), (501, 500)] {
+            let object: [String: Any] = ["engine": "whisper", "range": ["start_ms": start, "end_ms": end]]
+            try JSONSerialization.data(withJSONObject: object)
+                .write(to: dir.appendingPathComponent(TranscriptVersions.requestFile))
+            #expect(throws: (any Error).self) { try TranscriptVersions.readRequest(dir) }
+            try SessionState.amend(dir, with: [TranscriptVersions.requestKey: object])
+            #expect(throws: (any Error).self) { try TranscriptVersions.appliedRange(in: dir) }
+        }
+    }
+
     @Test("Requesting another engine keeps the completed transcript, names and summary readable")
     @MainActor func pendingPreservesCurrent() throws {
         let recordings = try TestRecordings(); defer { recordings.remove() }

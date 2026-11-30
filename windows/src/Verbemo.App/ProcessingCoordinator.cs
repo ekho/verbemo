@@ -155,11 +155,7 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
                 reading.Remove(directory);
                 enqueue = afterRead.Remove(directory) && !lifetime.IsCancellationRequested && queued.Add(directory);
             }
-            if (enqueue)
-            {
-                Publish(directory, "queued", T("Queued for processing", "В очереди на обработку"), true);
-                queue.Writer.TryWrite(directory);
-            }
+            if (enqueue) PublishQueued(directory);
         });
     }
 
@@ -238,6 +234,11 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
                 return;
             }
         }
+        PublishQueued(directory);
+    }
+
+    private void PublishQueued(string directory)
+    {
         Publish(directory, "queued", T("Queued for processing", "В очереди на обработку"), true);
         queue.Writer.TryWrite(directory);
     }
@@ -319,7 +320,15 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
     /// return the old text. The existing transcript and names remain available
     /// until the replacement succeeds; completed versions are archived separately.
     /// </summary>
-    public async Task RetranscribeAsync(string directory, string? engine, CancellationToken cancellationToken = default)
+    public Task RetranscribeAsync(string directory, string? engine, CancellationToken cancellationToken = default) =>
+        QueueRetranscriptionAsync(directory, engine, null, cancellationToken, null);
+
+    public Task RetranscribeRangeAsync(string directory, string? engine, RecordingRange range,
+        CancellationToken cancellationToken = default, string? summaryInstruction = null) =>
+        QueueRetranscriptionAsync(directory, engine, range.Validate(), cancellationToken, summaryInstruction);
+
+    private async Task QueueRetranscriptionAsync(string directory, string? engine, RecordingRange? range,
+        CancellationToken cancellationToken, string? summaryInstruction)
     {
         directory = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
         lock (queueLock)
@@ -330,8 +339,13 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
                     "Эта запись сейчас обрабатывается — попробуйте, когда закончится."));
             statuses[directory] = PreparingStatus(directory);
         }
+        var accepted = false;
         try
         {
+            if (Has(directory, ".recording.json"))
+                throw new InvalidOperationException(T("Stop recording before transcribing.", "Завершите запись перед расшифровкой."));
+            var previous = TranscriptionRequest.Read(directory) ?? TranscriptionRequest.ReadApplied(directory);
+            range ??= previous?.Range ?? RecordingRange.Full;
             var audio = await LoadAudioAsync(directory, cancellationToken).ConfigureAwait(false);
             if (!audio.HasAudio)
                 throw new InvalidOperationException(T(
@@ -346,16 +360,25 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
             await AtomicFiles.WriteTextAsync(choice, engine, cancellationToken).ConfigureAwait(false);
             // on_stop has had its run for this session; a new transcript does not earn another.
             WriteLedger(directory, new ProcessingLedger(HookRan: ReadLedger(directory).HookRan));
-            await AtomicFiles.WriteTextAsync(Path.Combine(directory, TranscriptVersions.RequestFile), engine, cancellationToken).ConfigureAwait(false);
+            var request = new TranscriptionRequest(engine, range == RecordingRange.Full ? null : range,
+                string.IsNullOrWhiteSpace(summaryInstruction) ? null : summaryInstruction.Trim(),
+                previous?.PreserveAudio == true || previous?.Range is not null || range != RecordingRange.Full);
+            await AtomicFiles.WriteJsonAsync(Path.Combine(directory, TranscriptVersions.RequestFile), request, cancellationToken).ConfigureAwait(false);
+            accepted = true;
         }
         finally
         {
-            lock (queueLock) preparing.Remove(directory);
+            lock (queueLock)
+            {
+                preparing.Remove(directory);
+                if (accepted) queued.Add(directory);
+            }
         }
-        Enqueue(directory);
+        PublishQueued(directory);
     }
 
-    public async Task RegenerateSummaryAsync(string directory, CancellationToken cancellationToken = default)
+    public async Task RegenerateSummaryAsync(string directory, CancellationToken cancellationToken = default,
+        string? additionalInstruction = null)
     {
         directory = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
         var root = TranscriptVersions.ValidatedSessionRoot(directory);
@@ -381,7 +404,7 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
             var names = await SpeakerFile.ReadAsync(directory, cancellationToken).ConfigureAwait(false);
             var markdown = TranscriptWriter.RenderMarkdown(await ReadTitleAsync(root, cancellationToken), document, names.Names);
             Publish(root, "summary", T("Writing the summary…", "Создаю сводку…"), true);
-            await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken).ConfigureAwait(false);
+            await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken, additionalInstruction).ConfigureAwait(false);
             foreach (var marker in new[] { "summary.failed", "summary.deferred", "summary.off" }) File.Delete(Path.Combine(directory, marker));
         }
         finally
@@ -566,6 +589,7 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
     {
         var current = settings();
         Publish(directory, "transcribing", T("Transcribing…", "Расшифровываю…"), true);
+        RangedSessionAudio.Recover(directory);
         var audio = await LoadAudioAsync(directory, cancellationToken).ConfigureAwait(false);
         if (!audio.HasAudio)
         {
@@ -573,7 +597,8 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
             return false;
         }
 
-        var engine = ReadText(directory, "transcribe.engine") ?? current.Transcription.Engine;
+        var request = TranscriptionRequest.Read(directory);
+        var engine = request?.Engine ?? ReadText(directory, "transcribe.engine") ?? current.Transcription.Engine;
         var plan = EngineResolver.Plan(engine, current.Transcription.Cloud, current.Transcription.LocalEngine,
             provider => !string.IsNullOrWhiteSpace(secrets.Get(provider)), models.IsReady);
         if (!plan.Usable)
@@ -584,8 +609,14 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
 
         try
         {
-            var transcript = await RunPlanAsync(plan, audio, current, cancellationToken).ConfigureAwait(false);
-            if (current.TranscriptEchoFilter && audio.BothSides)
+            var selectedRequest = request ?? TranscriptionRequest.ReadApplied(directory);
+            var range = selectedRequest?.Range ?? RecordingRange.Full;
+            using var selected = RangedSessionAudio.Prepare(audio, range, cancellationToken);
+            var transcript = await RunPlanAsync(plan, selected.Audio, current, cancellationToken).ConfigureAwait(false);
+            transcript = transcript with { Request = selectedRequest };
+            if (range != RecordingRange.Full)
+                transcript = transcript with { Segments = range.OnRecordingTimeline(transcript.Segments) };
+            if (current.TranscriptEchoFilter && selected.Audio.BothSides)
                 transcript = transcript with { Segments = TranscriptEchoFilter.Filter(transcript.Segments) };
             if (transcript.Segments.All(segment => string.IsNullOrWhiteSpace(segment.Text)))
             {
@@ -593,7 +624,7 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
                 return false;
             }
             var speakers = await SpeakerFile.ReadAsync(directory, cancellationToken).ConfigureAwait(false);
-            var replacing = Has(directory, TranscriptVersions.RequestFile);
+            var replacing = request is not null;
             var names = replacing
                 ? speakers.Names.Where(pair => speakers.Sources.GetValueOrDefault(pair.Key) == "manual").Concat(speakers.ManualNames)
                     .GroupBy(pair => pair.Key).ToDictionary(group => group.Key, group => group.Last().Value)
@@ -619,7 +650,8 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
             });
             try
             {
-                await SettleAudioAsync(audio, current.KeepAudio, cancellationToken).ConfigureAwait(false);
+                if (selectedRequest?.PreserveAudio == true || range != RecordingRange.Full) CleanArchiveTracks(directory);
+                else await SettleAudioAsync(audio, current.KeepAudio, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -759,7 +791,8 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
         try
         {
             var markdown = await File.ReadAllTextAsync(Path.Combine(directory, "transcript.md"), cancellationToken).ConfigureAwait(false);
-            var answer = await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken).ConfigureAwait(false);
+            var instruction = TranscriptionRequest.ReadApplied(directory)?.SummaryInstruction;
+            var answer = await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken, instruction).ConfigureAwait(false);
             File.Delete(Path.Combine(directory, "summary.deferred"));
             _ = analytics.RecordAsync("summary_finished", new Dictionary<string, object?>
             {
@@ -830,7 +863,12 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
         var audio = await LoadAudioAsync(directory, cancellationToken).ConfigureAwait(false);
         if (audio.HasAudio)
         {
-            try { await SettleAudioAsync(audio, keep: true, cancellationToken).ConfigureAwait(false); }
+            try
+            {
+                var request = TranscriptionRequest.Read(directory) ?? TranscriptionRequest.ReadApplied(directory);
+                if (request?.PreserveAudio == true || request?.Range is not null) CleanArchiveTracks(directory);
+                else await SettleAudioAsync(audio, keep: true, cancellationToken).ConfigureAwait(false);
+            }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 // The raw tracks stay; a failed compression costs space, not the meeting.
@@ -887,6 +925,12 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
 
     private static bool IsMedia(string path) => new[] { ".wav", ".m4a", ".mp3", ".flac", ".ogg", ".mp4", ".aac", ".mov", ".mkv", ".webm", ".wma" }
         .Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    private static void CleanArchiveTracks(string directory)
+    {
+        File.Delete(Path.Combine(directory, ".archive-mic.wav"));
+        File.Delete(Path.Combine(directory, ".archive-system.wav"));
+    }
 
     /// <summary>
     /// After a transcript: one stereo M4A — mic left, the call right — when the

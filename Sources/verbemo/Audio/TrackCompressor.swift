@@ -30,12 +30,27 @@ enum TrackCompressor {
         }
     }
 
+    // A request can retire before publishing its range. Retiring a recording
+    // and the archive-only path both call compress directly, bypassing settle.
+    private static func preservesSourceForRange(_ dir: URL) -> Bool {
+        if SessionState.value(dir, SessionState.Key.preserveAudioForRange) as? Bool == true { return true }
+        do {
+            if try TranscriptVersions.appliedRange(in: dir) != nil { return true }
+            return try TranscriptVersions.readRequest(dir)?.range != nil
+        } catch {
+            // The user's choice is unreadable. The complete source remains
+            // available for recovery along with the previous transcript.
+            return true
+        }
+    }
+
     /// Delete the audio, leaving the transcript, the summary and the record of
     /// what was recorded. meta.json keeps its `files` — it is the session's
     /// account of itself, and "there was a mic track called mic.caf" stays
     /// true after the file goes — and gains `audio_discarded`, which is what
     /// stops the recordings window offering to transcribe it again.
     static func discard(sessionDir dir: URL) {
+        guard !preservesSourceForRange(dir) else { return }
         func log(_ message: String) { appendSessionLog(message, to: dir) }
         let fm = FileManager.default
 
@@ -86,6 +101,7 @@ enum TrackCompressor {
     /// replaced. A missing track becomes a silent channel; an existing track
     /// that cannot be read aborts the operation and remains untouched.
     static func compress(sessionDir dir: URL) {
+        guard !preservesSourceForRange(dir) else { return }
         func log(_ message: String) { appendSessionLog(message, to: dir) }
 
         let metaURL = dir.appendingPathComponent("meta.json")

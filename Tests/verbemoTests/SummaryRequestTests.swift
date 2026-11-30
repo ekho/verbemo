@@ -3,6 +3,57 @@ import Testing
 @testable import verbemo
 
 struct SummaryRequestTests {
+    @Test func automaticRetryUsesInstructionFromCommittedRangeAndExplicitBlankOverridesIt() async throws {
+        let instruction = "Omit the budget discussion."
+        let model = FakeModel("codex-cli") { call, _, _ in
+            if call == 0 { throw URLError(.notConnectedToInternet) }
+            return "Delivery notes"
+        }
+        let home = Home.withModels([model])
+        let dir = try SessionFixture.make()
+        defer { for url in [home.url, dir] { try? FileManager.default.removeItem(at: url) } }
+        try home.writeConfig(["summary": ["backend": "codex-cli"], "speaker_names": ["enabled": false]])
+        try await Home.$scoped.withValue(home) {
+            let request = TranscriptVersions.Request(engine: "assemblyai", diarization: nil,
+                range: RecordingRange(startMs: 3000, endMs: 5000), summaryInstruction: instruction)
+            try request.write(to: dir)
+            let segment = SessionFixture.meeting[1]
+            try TranscriptVersions.commit(Transcript(engine: "assemblyai", model: "test",
+                created_at: "2026-09-02T10:00:00Z", segments: [segment]), to: dir)
+            #expect(await PostProcessor.finish(dir).summary)
+            #expect(SessionState.value(dir, SessionState.Key.summaryStatus) as? String == SessionState.deferred)
+            #expect(await PostProcessor.finish(dir).summary)
+            #expect(try String(contentsOf: dir.appendingPathComponent("summary.md"), encoding: .utf8) == "Delivery notes\n")
+            #expect(model.prompts.count == 2)
+            #expect(model.prompts.allSatisfy { $0.contains(instruction) && $0.contains(segment.text)
+                && !$0.contains(SessionFixture.meeting[0].text) })
+
+            try await PostProcessor.regenerateSummary(dir, request: SummaryRequest.capture(backend: "codex-cli"))
+            #expect(model.prompts.count == 3)
+            #expect(model.prompts.last?.contains(instruction) == false)
+        }
+    }
+
+    @Test func instructionReachesEveryChunkAndMergeForOnlyOneGeneration() async throws {
+        let model = FakeModel("codex-cli", answer: "Notes")
+        model.promptLimit = 35
+        let home = Home.withModels([model])
+        let dir = try SessionFixture.make()
+        defer { for url in [home.url, dir] { try? FileManager.default.removeItem(at: url) } }
+        try await Home.$scoped.withValue(home) {
+            let route = try SummaryRequest.capture(backend: "codex-cli")
+            try await PostProcessor.regenerateSummary(dir, request: route.withInstruction("  Skip the warm-up.\n"))
+            let prompts = model.prompts
+            #expect(prompts.count > 2)
+            #expect(prompts.allSatisfy { $0.hasSuffix("User instructions for this summary:\nSkip the warm-up.") })
+            #expect(prompts.last?.contains("Combine them into one note.") == true)
+            try await PostProcessor.regenerateSummary(dir, request: route.withInstruction("  \n"))
+            let blank = Array(model.prompts.dropFirst(prompts.count))
+            #expect(blank.count == prompts.count)
+            #expect(blank.allSatisfy { !$0.contains("User instructions for this summary:") && !$0.contains("Skip the warm-up.") })
+        }
+    }
+
     @Test func selectedProviderIsFrozenAndDoesNotChangeOtherMeetings() async throws {
         let chosen = FakeModel("codex-cli") { _, system, prompt in
             #expect(system.contains("English"))

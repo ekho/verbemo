@@ -231,6 +231,7 @@ struct SummaryProviderSheetTests {
             }, onFailure: { _ in }, completion: {})
             sheet.picker.selectItem(at: 1)
             sheet.selectionChanged()
+            sheet.instruction.field.stringValue = "Пропусти разговор о выходных."
             #expect(sheet.disclosure.stringValue.contains("Codex"))
             sheet.start()
             await sheet.task?.value
@@ -242,6 +243,8 @@ struct SummaryProviderSheetTests {
             await sheet.task?.value
             #expect(try String(contentsOf: dir.appendingPathComponent("summary.md"), encoding: .utf8) == "retried\n")
             #expect(other.callCount == 0)
+            #expect(chosen.prompts.count == 2)
+            #expect(chosen.prompts.allSatisfy { $0.contains("Пропусти разговор о выходных.") })
         }
     }
 
