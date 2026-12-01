@@ -108,8 +108,8 @@ struct ParticipantCaptureLifecycleTests {
         #expect(participants)
     }
 
-    private func wait(_ condition: () -> Bool) async throws {
-        for _ in 0..<200 {
+    private func wait(attempts: Int = 200, _ condition: () -> Bool) async throws {
+        for _ in 0..<attempts {
             if condition() { return }
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -156,11 +156,15 @@ struct ParticipantCaptureLifecycleTests {
         #expect(try SessionMeta.read(from: session.dir).callAudio?.periods.last?.mode == .fallback)
     }
 
-    @Test func lossPreservesDirectTracksAndPauseThroughFallback() async throws {
+    @Test(arguments: [RecordingSession.Trigger.manual, .micActivity])
+    func lossPreservesDirectTracksAndPauseThroughFallback(trigger: RecordingSession.Trigger) async throws {
         let root = try ParticipantAudioRecorderTests.folder()
         defer { try? FileManager.default.removeItem(at: root) }
         let mic = FakeMicRecorder(), system = FakeSystemRecorder(), capture = FakeCallAudioCapture()
-        let session = try RecordingSession(root: root, mic: mic, system: system)
+        let reading = CallIntegrationRecordingTests()
+        var context = MeetingContext()
+        context.applyCall(reading.observation())
+        let session = try RecordingSession(root: root, context: context, trigger: trigger, mic: mic, system: system)
         try session.start(callAudio: { capture }, fallbackPermission: { true })
         try await wait { session.captureSource == .direct }
         capture.continuation.yield(.track(ParticipantAudioRecorderTests.descriptor()))
@@ -168,7 +172,8 @@ struct ParticipantCaptureLifecycleTests {
         try await wait { session.participantSnapshot?.tracks.count == 1 }
         session.pause()
         capture.continuation.finish(throwing: CallAudioFailure.timedOut)
-        try await wait { session.captureSource == .fallback }
+        session.updateCallObservation([reading.observation(.unknown)])
+        try await wait(attempts: 600) { session.captureSource == .fallback }
         #expect(mic.isMuted && system.isMuted)
         #expect(mic.privacyGate == nil)
         session.stop(); await session.finishCapture()
@@ -176,6 +181,35 @@ struct ParticipantCaptureLifecycleTests {
         #expect(meta.tracks.count == 3)
         #expect(meta.callAudio?.periods.map(\.mode) == [.direct, .fallback])
         #expect(await capture.starts == 1)
+    }
+
+    @Test func closedCallSocketDoesNotOpenDevicesWhenCallExitArrivesNext() async throws {
+        let root = try ParticipantAudioRecorderTests.folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let mic = FakeMicRecorder(), system = FakeSystemRecorder(), capture = FakeCallAudioCapture()
+        let reading = CallIntegrationRecordingTests()
+        var context = MeetingContext()
+        context.applyCall(reading.observation())
+        let session = try RecordingSession(root: root, context: context, trigger: .micActivity, mic: mic, system: system)
+        try session.start(callAudio: { capture }, fallbackPermission: { true })
+        try await wait { session.captureSource == .direct }
+        capture.continuation.yield(.track(ParticipantAudioRecorderTests.descriptor()))
+        try await wait { session.participantSnapshot?.tracks.count == 1 }
+
+        capture.continuation.finish(throwing: POSIXError(.ENOTCONN))
+        try await wait { session.captureSource != .direct }
+        // The call monitor is independent of the audio socket and can report
+        // the closed room on its next poll.
+        try await Task.sleep(for: .milliseconds(50))
+        session.updateCallObservation([reading.observation(.idle)])
+        try await wait { session.captureSource == .ended || session.captureSource == .fallback }
+        #expect(session.captureSource == .ended)
+        #expect(mic.startCount == 0 && system.startCount == 0)
+        session.stop(reason: "call-ended-confirmed")
+        await session.finishCapture()
+        let meta = try SessionMeta.read(from: session.dir)
+        #expect(meta.callAudio?.periods.map(\.mode) == [.direct])
+        #expect(meta.tracks.count == 1)
     }
 
     @Test func stopWhilePreparingOrClosingDoesNotStartFallback() async throws {
