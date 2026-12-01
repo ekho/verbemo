@@ -38,6 +38,14 @@ struct AutoRecordTests {
             trigger: .micActivity, reason: "call-ended", duration: 45 * 60, settings: settings))
     }
 
+    @Test func confirmedCallExitUsesActualDuration() {
+        let minimum = settings.minDuration
+        #expect(!AutoRecordController.shouldDiscard(
+            trigger: .micActivity, reason: "call-ended-confirmed", duration: minimum, settings: settings))
+        #expect(AutoRecordController.shouldDiscard(
+            trigger: .micActivity, reason: "call-ended-confirmed", duration: minimum - 1, settings: settings))
+    }
+
     /// If you pressed the button, nine seconds of it were nine seconds you
     /// meant. The guard is on the trigger, not on the reason, so it holds even
     /// when a manual recording happens to be stopped by one of the auto rules.

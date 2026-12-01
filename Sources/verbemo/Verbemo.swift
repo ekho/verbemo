@@ -1121,6 +1121,8 @@ final class AppController {
         } else if source == .direct, session.trigger != .manual {
             notifyUser(title: localised("verbemo — recording started", "verbemo — запись началась"),
                 body: session.title ?? session.dir.lastPathComponent, opening: session.dir)
+        } else if source == .ended, session.trigger != .manual {
+            stopSession(reason: "call-ended-confirmed")
         } else if source == .failed {
             notifyUser(title: localised("Recording stopped: audio unavailable", "Запись остановлена: звук недоступен"),
                 body: session.sourceError ?? localised("Check audio access in Settings.", "Проверьте доступ к звуку в настройках."),

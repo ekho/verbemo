@@ -104,7 +104,13 @@ final class RecordingSession {
             }
         }
         guard let original = integrationCall else { return }
-        guard let current = observations.first(where: { $0.integrationID == original.integrationID }),
+        let current = observations.first { $0.integrationID == original.integrationID }
+        if let current, current.participation == .idle, (0...5).contains(now.timeIntervalSince(current.observedAt)),
+           trigger != .manual, participantRecorder != nil {
+            endDirectCall()
+            return
+        }
+        guard let current,
               current.participation == .inCall,
               original.call == nil || original.call?.id == current.call?.id
                 || (original.source != current.source && original.call?.url != nil && original.call?.url == current.call?.url) else {
@@ -375,18 +381,29 @@ final class RecordingSession {
         guard !recordingStopped else { return }
         closeDirectPeriod()
         await audioCapture?.stop()
-        guard !recordingStopped else { return }
-        captureSource = .ended
+        endDirectCall()
+    }
+
+    private func endDirectCall() {
+        guard !recordingStopped, captureSource != .ended else { return }
+        closeDirectPeriod()
+        sourceError = nil
         writeManifest()
+        captureSource = .ended
     }
 
     private func startFallback(after error: any Error, scope: String, permission: @MainActor @Sendable () -> Bool) async {
-        guard !recordingStopped, captureSource != .fallback, captureSource != .failed else { return }
+        guard !recordingStopped, captureSource != .ended, captureSource != .fallback, captureSource != .failed else { return }
         closeDirectPeriod()
         sourceError = String(describing: error)
         captureSource = .preparing
         await audioCapture?.stop()
-        guard !recordingStopped, !Task.isCancelled else { return }
+        if !recordingStopped, captureSource != .ended, trigger != .manual, participantRecorder != nil, integrationCall != nil {
+            // The room can close the audio socket before the independent call
+            // monitor sees the exit. Give its next polls time to confirm it.
+            try? await Task.sleep(for: .seconds(2))
+        }
+        guard !recordingStopped, captureSource != .ended, !Task.isCancelled else { return }
         do {
             guard permission() else {
                 throw StartFailure.microphoneAccess

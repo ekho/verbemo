@@ -719,6 +719,7 @@ final class AutoRecordController {
     /// touched the microphone for `stopDelay`, `silence` means neither track
     /// made a sound for `silenceStop`, and `calendar-event-ended` means the
     /// far end was quiet for `calendarEndQuiet` after the event was over.
+    /// A confirmed call exit stops without a silence timer.
     ///
     /// `nil` for every other reason, because the others say nothing about
     /// whether a meeting happened: "app-quit" and "max-duration" mean we
@@ -730,6 +731,7 @@ final class AutoRecordController {
     ) -> TimeInterval? {
         switch reason {
         case "call-ended": return settings.stopDelay
+        case "call-ended-confirmed": return 0
         case "silence": return settings.silenceStop
         case "calendar-event-ended": return calendarEndQuiet
         default: return nil
