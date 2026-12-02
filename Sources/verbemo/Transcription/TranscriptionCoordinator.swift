@@ -505,21 +505,14 @@ actor TranscriptionCoordinator {
            !TranscriptVersions.isRequested(dir),
            let state = DiarizationState.read(dir), state.isOutstanding {
             guard Config.localDiarizationEnabled() || state.request.explicit else {
-                throw AlreadyTranscribed()
+                await PostProcessor.finish(dir, stopHook: onStop)
+                try Task.checkCancellation()
+                return
             }
-            do {
-                if try await runDiarization(dir, explicit: state.request.explicit) {
-                    await PostProcessor.finish(dir)
-                    try Task.checkCancellation()
-                    notifyUser(
-                        title: localised("verbemo — speakers updated", "verbemo — говорящие обновлены"),
-                        body: dir.lastPathComponent, opening: dir)
-                }
-            } catch is CancellationError { throw CancellationError() }
-            catch {
-                operations.reportFailure(String(describing: error))
-                log(dir, "diarization remains unfinished: \(error)")
-            }
+            let updated = try await attemptDiarization(dir, state: state)
+            await PostProcessor.finish(dir, stopHook: onStop)
+            try Task.checkCancellation()
+            if updated { notifySpeakersUpdated(dir) }
             return
         }
         var fallbackUsed = false
@@ -567,38 +560,44 @@ actor TranscriptionCoordinator {
                 engine: engine.name, provenance: engine.model)),
             .fallbackUsed: .flag(fallbackUsed),
         ])
-        if DiarizationState.read(dir)?.isFinal == false {
+        var updatedSpeakers = false
+        let state = DiarizationState.read(dir)
+        if let state, !state.isFinal {
             notifyUser(
                 title: localised("verbemo — transcript ready; speakers pending",
                                  "verbemo — расшифровка готова; говорящие определяются"),
                 body: dir.lastPathComponent, opening: dir)
-            await StopHook.fireIfOwed(dir, command: onStop())
-            try Task.checkCancellation()
-            if let state = DiarizationState.read(dir),
-               state.status == .pending && state.attempts == 0 {
-                do {
-                    if try await runDiarization(dir, explicit: state.request.explicit) {
-                        await PostProcessor.finish(dir)
-                        try Task.checkCancellation()
-                        notifyUser(
-                            title: localised("verbemo — speakers updated", "verbemo — говорящие обновлены"),
-                            body: dir.lastPathComponent, opening: dir)
-                    }
-                } catch is CancellationError { throw CancellationError() }
-                catch {
-                    operations.reportFailure(String(describing: error))
-                    log(dir, "diarization remains unfinished: \(error)")
-                }
+            if state.isPendingFirstAttempt {
+                updatedSpeakers = try await attemptDiarization(dir, state: state)
             }
-        } else {
-            await PostProcessor.finish(dir)
-            try Task.checkCancellation()
+        }
+
+        await PostProcessor.finish(dir, stopHook: onStop)
+        try Task.checkCancellation()
+        if updatedSpeakers {
+            notifySpeakersUpdated(dir)
+        } else if state?.isFinal != false {
             notifyUser(
                 title: localised("verbemo — transcript ready", "verbemo — расшифровка готова"),
                 body: dir.lastPathComponent, opening: dir)
-            await StopHook.fireIfOwed(dir, command: onStop())
-            try Task.checkCancellation()
         }
+    }
+
+    private func attemptDiarization(_ dir: URL, state: DiarizationState) async throws -> Bool {
+        do {
+            return try await runDiarization(dir, explicit: state.request.explicit)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            operations.reportFailure(String(describing: error))
+            log(dir, "diarization remains unfinished: \(error)")
+            return false
+        }
+    }
+
+    private func notifySpeakersUpdated(_ dir: URL) {
+        notifyUser(title: localised("verbemo — speakers updated", "verbemo — говорящие обновлены"),
+                   body: dir.lastPathComponent, opening: dir)
     }
 
     private func releaseEngine() async {
@@ -664,7 +663,7 @@ actor TranscriptionCoordinator {
         do {
             let updated = try await runDiarization(dir, explicit: true, expectedRequest: request)
             if updated {
-                await PostProcessor.finish(dir)
+                await PostProcessor.finish(dir, stopHook: onStop)
                 try Task.checkCancellation()
             }
             await releaseEngine()
@@ -739,10 +738,9 @@ actor TranscriptionCoordinator {
         }
         let updated = try await runDiarization(dir, explicit: true)
         if updated {
-            await PostProcessor.finish(dir)
+            await PostProcessor.finish(dir, stopHook: onStop)
             try Task.checkCancellation()
-            notifyUser(title: localised("verbemo — speakers updated", "verbemo — говорящие обновлены"),
-                       body: dir.lastPathComponent, opening: dir)
+            notifySpeakersUpdated(dir)
         }
     }
 
@@ -876,9 +874,7 @@ actor TranscriptionCoordinator {
             SessionClaim.release(dir)
             throw error
         }
-        await PostProcessor.finish(dir)
-        try Task.checkCancellation()
-        await StopHook.fireIfOwed(dir, command: onStop())
+        await PostProcessor.finish(dir, stopHook: onStop)
         try Task.checkCancellation()
     }
 
@@ -893,7 +889,7 @@ actor TranscriptionCoordinator {
             throw DiarizationUnavailable(reason: "a replacement transcript is already queued")
         }
         TranscriptionScratch.remove(in: dir)
-        guard var state = DiarizationState.read(dir),
+        guard let state = DiarizationState.read(dir),
               let provisional = PostProcessor.readTranscript(dir) else { return false }
         if let expectedRequest, state.request != expectedRequest {
             throw DiarizationUnavailable(reason: "the waiting speaker request changed")
@@ -902,6 +898,27 @@ actor TranscriptionCoordinator {
             return false
         }
         if !explicit && !Config.localDiarizationEnabled() { return false }
+        do {
+            return try await completeDiarization(dir, explicit: explicit, state: state, provisional: provisional)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            // Validation or staging can fail before the inference path records an
+            // outcome. Persist it while still holding the claim so a failed first
+            // pass cannot leave the hook waiting for work that has already ended.
+            if var current = DiarizationState.read(dir), current.isFirstAttemptUnfinished {
+                current.status = .partial
+                current.reason = "speaker pass failed: \(error)"
+                try current.write(to: dir)
+            }
+            throw error
+        }
+    }
+
+    private func completeDiarization(_ dir: URL, explicit: Bool, state initialState: DiarizationState,
+                                     provisional: Transcript) async throws -> Bool {
+        var state = initialState
         let currentMeta = try SessionMeta.read(from: dir)
         let range = try TranscriptVersions.appliedRange(in: dir)
         guard let track = currentMeta.tracks.first(where: {

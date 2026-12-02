@@ -170,11 +170,12 @@ enum PostProcessor {
     /// say which steps it is exercising instead of inheriting whatever the
     /// machine owner has turned on this week.
     @discardableResult
-    static func finish(_ dir: URL, policy: Policy = .configured, retryFailed: Bool = false) async -> Work {
+    static func finish(_ dir: URL, policy: Policy = .configured, retryFailed: Bool = false,
+                       stopHook: StopHook.Command? = nil) async -> Work {
         do {
             let root = try validatedSessionRoot(for: dir)
             return try await ProcessingOperations.shared.run(session: root, kind: .postProcessing) {
-                try await finishWork(dir, policy: policy, retryFailed: retryFailed)
+                try await finishWork(dir, policy: policy, retryFailed: retryFailed, stopHook: stopHook)
             }
         } catch is CancellationError {
             return Work()
@@ -224,11 +225,12 @@ enum PostProcessor {
     }
 
     /// The button and command share the explicit retry and its outcome; the sweep uses finish.
-    static func finishManually(_ dir: URL, policy: Policy = .configured) async -> Completion {
+    static func finishManually(_ dir: URL, policy: Policy = .configured,
+                               stopHook: StopHook.Command? = nil) async -> Completion {
         do {
             let root = try validatedSessionRoot(for: dir)
             return try await ProcessingOperations.shared.run(session: root, kind: .postProcessing) {
-                let result = try await finishManuallyWork(dir, policy: policy)
+                let result = try await finishManuallyWork(dir, policy: policy, stopHook: stopHook)
                 if !result.succeeded { ProcessingOperations.shared.reportFailure(result.described) }
                 return result
             }
@@ -244,8 +246,9 @@ enum PostProcessor {
         }
     }
 
-    private static func finishManuallyWork(_ dir: URL, policy: Policy) async throws -> Completion {
-        let work = try await finishWork(dir, policy: policy, retryFailed: true)
+    private static func finishManuallyWork(_ dir: URL, policy: Policy,
+                                           stopHook: StopHook.Command?) async throws -> Completion {
+        let work = try await finishWork(dir, policy: policy, retryFailed: true, stopHook: stopHook)
         if let refusal = manualSummaryRefusal(dir) { return refusal }
         guard !work.isEmpty else { return .nothingToDo }
         let meta = SessionState.read(dir) ?? [:]
@@ -270,7 +273,8 @@ enum PostProcessor {
         return .deferred
     }
 
-    private static func finishWork(_ dir: URL, policy: Policy, retryFailed: Bool) async throws -> Work {
+    private static func finishWork(_ dir: URL, policy: Policy, retryFailed: Bool,
+                                   stopHook: StopHook.Command?) async throws -> Work {
         ProcessingOperations.shared.stage(.postProcessing, artifactDirectory: dir)
         try Task.checkCancellation()
         if let reason = Config.unreadableReason { throw Refusal.configUnreadable(reason) }
@@ -280,10 +284,29 @@ enum PostProcessor {
         if let reason = Config.unreadableReason { throw Refusal.configUnreadable(reason) }
         guard !TranscriptVersions.isRequested(root), !TranscriptVersions.isRequested(dir),
               !FileManager.default.fileExists(atPath: root.appendingPathComponent(".recording.json").path),
-              DiarizationState.persisted(in: dir).isFinal else {
+              !FileManager.default.fileExists(atPath: dir.appendingPathComponent(TranscriptVersions.journalDirectory).path)
+        else {
+            throw SummaryRegenerationError.unavailable("A finished transcript is required before post-processing.")
+        }
+        let diarization = DiarizationState.persisted(in: dir)
+        guard diarization.isFinal else {
+            // A disabled, deferred or failed speaker pass cannot advance to naming
+            // and summary today. It can still deliver its current transcript.
+            if let stopHook, case .valid(let state) = diarization, !state.blocksStopHook {
+                await StopHook.fireWhileClaimedIfOwed(dir, command: stopHook)
+            }
             throw SummaryRegenerationError.unavailable("A finished transcript is required before post-processing.")
         }
 
+        let work = try await finishClaimed(dir, policy: policy, retryFailed: retryFailed)
+        if let stopHook {
+            await StopHook.fireWhileClaimedIfOwed(dir, command: stopHook)
+            try Task.checkCancellation()
+        }
+        return work
+    }
+
+    private static func finishClaimed(_ dir: URL, policy: Policy, retryFailed: Bool) async throws -> Work {
         let work = outstanding(dir, policy: policy, retryFailed: retryFailed)
         guard !work.isEmpty else { return work }
 
@@ -358,14 +381,11 @@ enum PostProcessor {
         var finished = 0
         for dir in SessionInventory.sessionFolders(in: root) {
             guard !Task.isCancelled else { break }
-            let work = try? await ProcessingOperations.shared.run(session: dir, kind: .postProcessing) {
-                let work = await finish(dir)
-                try Task.checkCancellation()
-                await StopHook.fireIfOwed(dir)
-                try Task.checkCancellation()
-                return work
-            }
-            if let work, !work.isEmpty { finished += 1 }
+            // Leave a first automatic speaker attempt to the transcription queue.
+            // Recheck under the claim in finishWork before the hook can run.
+            if DiarizationState.read(dir)?.blocksStopHook == true { continue }
+            let work = await finish(dir, stopHook: { Config.onStop() })
+            if !work.isEmpty { finished += 1 }
         }
         return finished
     }

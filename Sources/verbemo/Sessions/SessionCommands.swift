@@ -222,8 +222,9 @@ struct ProcessSession: ParsableCommand {
             }
 
         case .finish:
-            let result = try runBlocking { await PostProcessor.finishManually(dir) }
-            _ = try runBlocking { await StopHook.fireIfOwed(dir) }
+            let result = try runBlocking {
+                await PostProcessor.finishManually(dir, stopHook: { Config.onStop() })
+            }
             print("\n" + result.description)
             if !result.succeeded { throw ExitCode(1) }
 

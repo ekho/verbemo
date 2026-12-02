@@ -70,6 +70,19 @@ struct DiarizationState: Codable, Equatable {
     var confirmedSpeakers = 0
     var hasUnknown = false
 
+    var isPendingFirstAttempt: Bool { status == .pending && attempts == 0 }
+
+    var isFirstAttemptUnfinished: Bool {
+        isPendingFirstAttempt || (status == .running && attempts == 1)
+    }
+
+    var blocksStopHook: Bool {
+        // The claim covers live attempts. The saved state protects a first
+        // attempt that the automatic queue can start or resume.
+        isFirstAttemptUnfinished && Config.transcriptionEnabled()
+            && (request.explicit || Config.localDiarizationEnabled())
+    }
+
     var hasFailedAttempt: Bool {
         status == .failed || (status == .pending && attempts > 0 && reason?.isEmpty == false)
     }
