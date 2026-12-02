@@ -70,6 +70,15 @@ struct DiarizationState: Codable, Equatable {
     var confirmedSpeakers = 0
     var hasUnknown = false
 
+    var isPendingFirstAttempt: Bool { status == .pending && attempts == 0 }
+
+    var blocksStopHook: Bool {
+        // The claim covers live attempts. The saved state also protects the gap
+        // before the first attempt and its recovery after an interruption.
+        let firstAttemptUnfinished = isPendingFirstAttempt || (status == .running && attempts == 1)
+        return firstAttemptUnfinished && (request.explicit || Config.localDiarizationEnabled())
+    }
+
     var hasFailedAttempt: Bool {
         status == .failed || (status == .pending && attempts > 0 && reason?.isEmpty == false)
     }

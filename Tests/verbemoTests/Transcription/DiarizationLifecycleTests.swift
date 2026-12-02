@@ -81,6 +81,91 @@ struct DiarizationLifecycleTests {
         })
     }
 
+    @Test("The hook sees the finished speaker and summary files, including after recovery",
+          arguments: [nil, .pending, .running] as [DiarizationState.Status?])
+    func hookSeesFinishedFiles(savedStatus: DiarizationState.Status?) async throws {
+        let recordings = try TestRecordings()
+        defer { recordings.remove() }
+        let dir = try recordings.session("hook-artifacts")
+        let script = recordings.root.appendingPathComponent("snapshot.sh")
+        try Data("""
+        #!/bin/sh
+        printf 'called\\n' >> hook.log
+        for file in transcript.json speakers.json summary.md; do
+            if [ -f "$file" ]; then cp "$file" "hook-$file"; fi
+        done
+        """.utf8).write(to: script)
+        let command = "/bin/sh '\(script.path)'"
+        let model = FakeModel.working("codex-cli")
+        let home = Home.withModels([model])
+        defer { try? FileManager.default.removeItem(at: home.url) }
+        try home.writeConfig([
+            "offline_echo_cancellation": false,
+            "transcription": ["local_diarization": true],
+            "speaker_names": ["enabled": true],
+            "summary": ["enabled": true, "backend": "codex-cli"],
+            "on_stop": command,
+        ])
+        let engine = Self.wordEngine()
+        let runtime = FaultRuntime(failures: 0)
+        let coordinator = TranscriptionCoordinator(
+            engine: engine, diarizerFactory: { _ in runtime }, modelFingerprint: { _ in "test-model" })
+
+        try await Home.$scoped.withValue(home) {
+            if let savedStatus {
+                // A restart finds a provisional transcript before or during its first speaker pass.
+                try Transcript(engine: engine.name, model: engine.model,
+                               created_at: "2026-09-28T09:00:00Z", segments: [
+                                   .init(speaker: "them", start_ms: 0, end_ms: 1000, text: "remote")
+                               ]).write(to: dir)
+                var state = DiarizationState(request: .init(engine: engine.name, threshold: 0.5),
+                                             status: savedStatus)
+                if savedStatus == .running { state.beginInference(fingerprint: "interrupted") }
+                try state.write(to: dir)
+                StopHook.owe(dir)
+                await PostProcessor.sweep(root: recordings.root)
+                #expect(SessionState.value(dir, StopHook.key) as? String == StopHook.owed)
+                #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("hook.log").path))
+            }
+
+            try await coordinator.transcribeNow(dir)
+            #expect(DiarizationState.read(dir)?.status == .completed)
+            for file in ["transcript.json", "speakers.json", "summary.md"] {
+                let current = try Data(contentsOf: dir.appendingPathComponent(file))
+                let snapshot = try? Data(contentsOf: dir.appendingPathComponent("hook-" + file))
+                #expect(snapshot == current, "Hook did not receive the finished \(file)")
+            }
+            await PostProcessor.sweep(root: recordings.root)
+            #expect(try String(contentsOf: dir.appendingPathComponent("hook.log"), encoding: .utf8) == "called\n")
+        }
+    }
+
+    @Test("Turning off diarization releases the hook for a saved provisional transcript")
+    func disablingDiarizationReleasesHook() async throws {
+        let recordings = try TestRecordings()
+        defer { recordings.remove() }
+        let dir = try recordings.session("disabled")
+        let engine = Self.wordEngine()
+        try Transcript(engine: engine.name, model: engine.model,
+                       created_at: "2026-09-28T09:00:00Z", segments: [
+                           .init(speaker: "them", start_ms: 0, end_ms: 1000, text: "remote")
+                       ]).write(to: dir)
+        try DiarizationState(request: .init(engine: engine.name, threshold: 0.5),
+                             status: .pending).write(to: dir)
+        StopHook.owe(dir)
+        try Home.current.writeConfig(["transcription": ["local_diarization": false]])
+        let runtime = FaultRuntime(failures: 0)
+        let coordinator = TranscriptionCoordinator(
+            engine: engine, onStop: { "exec /bin/sh -c ': > hook.log' hook" },
+            diarizerFactory: { _ in runtime }, modelFingerprint: { _ in "test-model" })
+
+        try await coordinator.transcribeNow(dir)
+
+        #expect(await runtime.count() == 0)
+        #expect(DiarizationState.read(dir)?.status == .pending)
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("hook.log").path))
+    }
+
     @Test("An inference fault preserves provisional text and audio; retry reuses ASR")
     func inferenceFaultThenRetry() async throws {
         let recordings = try TestRecordings()
@@ -156,11 +241,17 @@ struct DiarizationLifecycleTests {
         defer { recordings.remove() }
         let dir = try recordings.session("missing-runtime")
         let coordinator = TranscriptionCoordinator(
-            engine: Self.wordEngine(), diarizerFactory: { _ in UnavailableRuntime() },
+            engine: Self.wordEngine(),
+            onStop: { "exec /bin/sh -c 'cp meta.json hook-meta.json' hook" },
+            diarizerFactory: { _ in UnavailableRuntime() },
             modelFingerprint: { _ in "test-model" })
 
         try await coordinator.transcribeNow(dir)
 
+        let snapshot = try Data(contentsOf: dir.appendingPathComponent("hook-meta.json"))
+        let meta = try #require(JSONSerialization.jsonObject(with: snapshot) as? [String: Any])
+        let hookDiarization = try #require(meta[DiarizationState.key] as? [String: Any])
+        #expect(hookDiarization["status"] as? String == "deferred")
         #expect(DiarizationState.read(dir)?.status == .deferred)
         #expect(DiarizationState.read(dir)?.attempts == 0)
         #expect(PostProcessor.readTranscript(dir)?.segments.contains { $0.speaker == "them" } == true)

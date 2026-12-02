@@ -5,15 +5,11 @@ import Foundation
 ///
 /// The contract, which is the whole of this type:
 ///
-/// - It fires **once per transcript**, when the session's post-processing has
-///   had its pass: names and summary written, or turned off, or given up on,
-///   or deferred for want of a model. A summary that arrives on a later sweep
-///   does not fire it a second time — a Mac with no model to reach would
-///   otherwise never run the hook at all.
-/// - It never fires while any verbemo — this one or another — is still naming
-///   or summarizing the session. Whichever finishes that work fires it: the
-///   transcription queue, the sweep at launch and on the network's return,
-///   `verbemo process`.
+/// - It fires **once per transcript**, after immediate diarization and the
+///   current naming and summary pass. Disabled, failed or deferred work can
+///   leave partial results. A later retry does not fire the hook again.
+/// - The transcription queue, a sweep, or `verbemo process` holds the session
+///   claim through the end of post-processing and the hook itself.
 /// - With transcription off it fires once the recording has been archived.
 /// - A session retired without a transcript does not fire it.
 /// - Transcribing a session again owes the hook again.
@@ -30,6 +26,8 @@ import Foundation
 /// what keeps the first sweep after an update from running the hook over
 /// every recording on the disk.
 enum StopHook {
+    typealias Command = @Sendable () -> String?
+
     static let key = "on_stop_hook"
     static let owed = "owed"
     static let fired = "fired"
@@ -50,23 +48,27 @@ enum StopHook {
     @discardableResult
     static func fireIfOwed(_ dir: URL, command: @autoclosure @Sendable () -> String? = Config.onStop()) async -> Bool {
         guard !Task.isCancelled, SessionState.value(dir, key) as? String == owed else { return false }
-        if let reason = Config.unreadableReason {
-            appendSessionLog(
-                "on_stop hook waits — config.json can't be read (\(reason))", to: dir)
-            return false
-        }
-        // Taken, not just looked at: two processes finishing the same folder
-        // at the same moment must not both decide the hook is theirs. A
-        // session somebody else holds is theirs to fire when they let go.
         do {
             try SessionClaim.acquire(dir, stage: .finish)
         } catch {
             return false
         }
         defer { SessionClaim.release(dir) }
+        return await fireWhileClaimedIfOwed(dir, command: command)
+    }
+
+    /// The caller holds the session claim from post-processing through hook exit.
+    @discardableResult
+    static func fireWhileClaimedIfOwed(_ dir: URL, command: Command) async -> Bool {
         guard !Task.isCancelled, SessionState.value(dir, key) as? String == owed else { return false }
+        let configuredCommand = command()
+        if let reason = Config.unreadableReason {
+            appendSessionLog(
+                "on_stop hook waits — config.json can't be read (\(reason))", to: dir)
+            return false
+        }
         SessionState.update(dir, with: [key: fired])
-        guard let command = command() else { return false }
+        guard let command = configuredCommand else { return false }
         await run(command, in: dir)
         return true
     }

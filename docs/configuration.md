@@ -95,13 +95,12 @@ only values that differ from the defaults. A compact example:
   and unreadable configuration revoke access and active transfers. The
   `verbemo mcp [--output-dir <private-client-directory>]` stdio bridge reads
   these settings; it does not start the app. See [MCP connections](mcp.md).
-- `on_stop` gets the session folder as its only argument and runs once per
-  transcript, after naming and summarizing have had their pass — done,
-  turned off, failed, or deferred for want of a model (a summary that arrives
-  later does not run it again). It never runs while an verbemo is still
-  finishing the session, and a crash in between is made good by the next
-  launch. With transcription off it runs once the recording is archived; a
-  recording that could not be transcribed does not run it.
+- On macOS, `on_stop` gets the session folder as its only argument and runs
+  once per transcript. It waits for diarization that starts immediately and for
+  the current naming and summary pass. If processing is disabled, fails, or is
+  deferred, the hook receives the files available at that point. Later retries
+  do not call it again. With transcription off it runs once the recording is
+  archived. A recording that could not be transcribed does not run it.
 - `transcription.*` covers `enabled`, `engine`, `cloud`, `local_engine`, `model`, and `language`.
   `local_engine` is `parakeet` by default, `whisper`, or `gigaam`; Whisper
   downloads about 550 MB once. GigaAM v3 downloads about 260 MB and runs
