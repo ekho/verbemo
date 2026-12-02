@@ -72,11 +72,15 @@ struct DiarizationState: Codable, Equatable {
 
     var isPendingFirstAttempt: Bool { status == .pending && attempts == 0 }
 
+    var isFirstAttemptUnfinished: Bool {
+        isPendingFirstAttempt || (status == .running && attempts == 1)
+    }
+
     var blocksStopHook: Bool {
-        // The claim covers live attempts. The saved state also protects the gap
-        // before the first attempt and its recovery after an interruption.
-        let firstAttemptUnfinished = isPendingFirstAttempt || (status == .running && attempts == 1)
-        return firstAttemptUnfinished && (request.explicit || Config.localDiarizationEnabled())
+        // The claim covers live attempts. The saved state protects a first
+        // attempt that the automatic queue can start or resume.
+        isFirstAttemptUnfinished && Config.transcriptionEnabled()
+            && (request.explicit || Config.localDiarizationEnabled())
     }
 
     var hasFailedAttempt: Bool {

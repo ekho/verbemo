@@ -166,6 +166,59 @@ struct DiarizationLifecycleTests {
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("hook.log").path))
     }
 
+    @Test("The sweep releases the hook when automatic transcription is disabled")
+    func disablingTranscriptionReleasesHook() async throws {
+        let recordings = try TestRecordings()
+        defer { recordings.remove() }
+        let dir = try recordings.session("transcription-disabled")
+        try Transcript(engine: "parakeet", model: "fixture",
+                       created_at: "2026-09-28T09:00:00Z", segments: [
+                           .init(speaker: "them", start_ms: 0, end_ms: 1000, text: "remote")
+                       ]).write(to: dir)
+        try DiarizationState(request: .init(engine: "parakeet", threshold: 0.5, explicit: true),
+                             status: .pending).write(to: dir)
+        StopHook.owe(dir)
+        try Home.current.writeConfig([
+            "transcription": ["enabled": false, "local_diarization": true],
+            "on_stop": "exec /bin/sh -c ': > hook.log' hook",
+        ])
+
+        await PostProcessor.sweep(root: recordings.root)
+
+        #expect(DiarizationState.read(dir)?.status == .pending)
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("hook.log").path))
+    }
+
+    @Test("A failed source validation releases the hook for an interrupted first speaker pass")
+    func invalidSavedSourceReleasesHook() async throws {
+        let recordings = try TestRecordings()
+        defer { recordings.remove() }
+        let dir = try recordings.session("invalid-saved-source")
+        let engine = Self.wordEngine()
+        let runtime = FaultRuntime(failures: 1)
+        let coordinator = TranscriptionCoordinator(
+            engine: engine, onStop: { "exec /bin/sh -c ': > hook.log' hook" },
+            diarizerFactory: { _ in runtime }, modelFingerprint: { _ in "test-model" })
+
+        // Use the ordinary ASR path to generate provisional text and its cache,
+        // then recreate the on-disk state from before inference started.
+        try await coordinator.transcribeNow(dir)
+        let state = try #require(DiarizationState.read(dir))
+        let hookLog = dir.appendingPathComponent("hook.log")
+        try FileManager.default.removeItem(at: hookLog)
+        try DiarizationState(request: state.request, status: .pending).write(to: dir)
+        StopHook.owe(dir)
+        try TestAudio.writeTone(to: dir.appendingPathComponent("mic.caf"), seconds: 1, frequency: 330)
+        let provisional = try Data(contentsOf: dir.appendingPathComponent("transcript.json"))
+
+        try await coordinator.transcribeNow(dir)
+
+        #expect(await runtime.count() == 1)
+        #expect(DiarizationState.read(dir)?.status == .partial)
+        #expect(FileManager.default.fileExists(atPath: hookLog.path))
+        #expect(try Data(contentsOf: dir.appendingPathComponent("transcript.json")) == provisional)
+    }
+
     @Test("An inference fault preserves provisional text and audio; retry reuses ASR")
     func inferenceFaultThenRetry() async throws {
         let recordings = try TestRecordings()

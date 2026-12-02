@@ -889,7 +889,7 @@ actor TranscriptionCoordinator {
             throw DiarizationUnavailable(reason: "a replacement transcript is already queued")
         }
         TranscriptionScratch.remove(in: dir)
-        guard var state = DiarizationState.read(dir),
+        guard let state = DiarizationState.read(dir),
               let provisional = PostProcessor.readTranscript(dir) else { return false }
         if let expectedRequest, state.request != expectedRequest {
             throw DiarizationUnavailable(reason: "the waiting speaker request changed")
@@ -898,6 +898,27 @@ actor TranscriptionCoordinator {
             return false
         }
         if !explicit && !Config.localDiarizationEnabled() { return false }
+        do {
+            return try await completeDiarization(dir, explicit: explicit, state: state, provisional: provisional)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            // Validation or staging can fail before the inference path records an
+            // outcome. Persist it while still holding the claim so a failed first
+            // pass cannot leave the hook waiting for work that has already ended.
+            if var current = DiarizationState.read(dir), current.isFirstAttemptUnfinished {
+                current.status = .partial
+                current.reason = "speaker pass failed: \(error)"
+                try current.write(to: dir)
+            }
+            throw error
+        }
+    }
+
+    private func completeDiarization(_ dir: URL, explicit: Bool, state initialState: DiarizationState,
+                                     provisional: Transcript) async throws -> Bool {
+        var state = initialState
         let currentMeta = try SessionMeta.read(from: dir)
         let range = try TranscriptVersions.appliedRange(in: dir)
         guard let track = currentMeta.tracks.first(where: {
