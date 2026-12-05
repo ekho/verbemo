@@ -339,9 +339,17 @@ actor DiarizationModelStore {
         var hash = SHA256()
         var count = 0
         do {
-            while let data = try handle.read(upToCount: 1_048_576), !data.isEmpty {
-                count += data.count
-                hash.update(data: data)
+            while true {
+                // FileHandle returns autoreleased NSData on macOS. Without a
+                // per-chunk pool, startup/readiness checks retain whole models
+                // until the caller's (potentially long-lived) pool drains.
+                let hasData = try autoreleasepool {
+                    guard let data = try handle.read(upToCount: 1_048_576), !data.isEmpty else { return false }
+                    count += data.count
+                    hash.update(data: data)
+                    return true
+                }
+                if !hasData { break }
             }
         } catch {
             throw StoreError.missingOrCorrupt(asset.path)

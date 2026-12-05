@@ -192,8 +192,14 @@ struct VerifiedModelStore: Sendable {
         var hash = SHA256()
         while true {
             try Task.checkCancellation()
-            guard let data = try file.read(upToCount: 1_048_576), !data.isEmpty else { break }
-            hash.update(data: data)
+            // Release Foundation's temporary NSData before reading another
+            // chunk, even when the caller's autorelease pool stays alive.
+            let hasData = try autoreleasepool {
+                guard let data = try file.read(upToCount: 1_048_576), !data.isEmpty else { return false }
+                hash.update(data: data)
+                return true
+            }
+            if !hasData { break }
         }
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
