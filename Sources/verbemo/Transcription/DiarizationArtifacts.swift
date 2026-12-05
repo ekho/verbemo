@@ -99,9 +99,14 @@ enum DiarizationArtifacts {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let data = try handle.read(upToCount: 1 << 20), !data.isEmpty {
+        while true {
             try Task<Never, Never>.checkCancellation()
-            hasher.update(data: data)
+            let hasData = try autoreleasepool {
+                guard let data = try handle.read(upToCount: 1 << 20), !data.isEmpty else { return false }
+                hasher.update(data: data)
+                return true
+            }
+            if !hasData { break }
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
