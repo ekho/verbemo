@@ -83,16 +83,28 @@ public sealed partial class SessionStore(string rootDirectory, int processId)
         return renamed;
     }
 
-    /// <summary>
-    /// Removes a session that should never have been one: a start that captured
-    /// nothing, or a recording too short to have been a meeting.
-    /// </summary>
-    public static bool Discard(SessionHandle session)
+    public static void MarkForDiscard(SessionHandle session)
+    {
+        try
+        {
+            WriteJsonAtomically(Path.Combine(session.Directory, DiscardMarker), true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A full disk can still allow unlinking the crash marker.
+            try { File.Delete(Path.Combine(session.Directory, MarkerName)); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Retry after capture releases its handles and report any remaining failure.
+            }
+        }
+    }
+
+    public static bool RemoveDiscarded(SessionHandle session)
     {
         try
         {
             if (!Directory.Exists(session.Directory)) return true;
-            WriteJsonAtomically(Path.Combine(session.Directory, DiscardMarker), true);
             // Keep the discard decision until the recovery marker is gone.
             File.Delete(Path.Combine(session.Directory, MarkerName));
             Directory.Delete(session.Directory, recursive: true);

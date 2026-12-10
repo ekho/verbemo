@@ -186,6 +186,23 @@ struct RecordingSessionTests {
     }
 
     @Test(.freshHome)
+    func shortRecordingCanBeDeletedWhenNewWritesFail() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var diskFull = false
+        let mic = FakeMicRecorder()
+        mic.onStop = { #expect(RecordingSession.inProgress(root: root).isEmpty) }
+        let session = try RecordingSession(root: root, mic: mic, system: FakeSystemRecorder()) { data, url in
+            if diskFull { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url)
+        }
+        try session.start()
+        diskFull = true
+        #expect(session.stop(at: session.startedAt.addingTimeInterval(7), settings: Config.AutoRecordSettings()) == .discarded)
+        #expect(!exists(session.dir))
+    }
+
+    @Test(.freshHome)
     func lockedRecordingMarkerDoesNotRestoreDiscardedMeeting() async throws {
         let root = try makeRoot()
         let fm = FileManager.default

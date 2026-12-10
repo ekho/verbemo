@@ -477,6 +477,19 @@ final class RecordingSession {
               settings: Config.AutoRecordSettings? = nil) -> StopResult {
         if let stopResult { return stopResult }
         recordingStopped = true
+        let length = ended.timeIntervalSince(startedAt)
+        let shouldDiscard = settings.map {
+            AutoRecordController.shouldDiscard(trigger: trigger, reason: reason, duration: length, settings: $0)
+        } ?? false
+        if shouldDiscard {
+            do {
+                try writeFile(Data(), dir.appendingPathComponent(Self.discardMarker))
+            } catch {
+                // A full disk can still allow unlinking the recovery manifest.
+                // discard retries after the devices have released their files.
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.manifestFile))
+            }
+        }
         closeDirectPeriod(at: ended)
         audioPreparation?.cancel()
         audioConsumer?.cancel()
@@ -492,7 +505,6 @@ final class RecordingSession {
         mic.stop()
         system.stop()
 
-        let length = ended.timeIntervalSince(startedAt)
         let systemHeardSomething = lastSystemSoundAt != nil
         Analytics.track(.recordingFinished, [
             .trigger: .text(trigger.rawValue),
@@ -506,8 +518,7 @@ final class RecordingSession {
             ])
         }
 
-        if let settings, AutoRecordController.shouldDiscard(
-            trigger: trigger, reason: reason, duration: length, settings: settings) {
+        if shouldDiscard, let settings {
             let result = discard(duration: length)
             if result == .discarded {
                 FileHandle.standardError.write(Data(
@@ -652,7 +663,6 @@ final class RecordingSession {
     private func discard(duration: TimeInterval) -> StopResult {
         let fm = FileManager.default
         do {
-            try writeFile(Data(), dir.appendingPathComponent(Self.discardMarker))
             let manifest = dir.appendingPathComponent(Self.manifestFile)
             if fm.fileExists(atPath: manifest.path) { try fm.removeItem(at: manifest) }
             try fm.removeItem(at: dir)

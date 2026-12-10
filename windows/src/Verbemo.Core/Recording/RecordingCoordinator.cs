@@ -28,12 +28,8 @@ public sealed record RecordingState(
 }
 
 /// <summary>A recording that ended, and what became of it.</summary>
-/// <param name="Discarded">Too short to have been a meeting, and deleted.</param>
-/// <param name="Settled">
-/// False when meta.json could not be written. The session then keeps its
-/// in-progress marker and stays out of the queue, for recovery to adopt at the
-/// next launch rather than a "transcription failed" banner now.
-/// </param>
+/// <param name="Discarded">The duration policy selected this session for removal.</param>
+/// <param name="Settled">Whether the selected operation (removing the folder or saving metadata) succeeded.</param>
 public sealed record CompletedRecording(SessionHandle Session, string Reason, bool Discarded, bool Settled);
 
 public sealed class RecordingCoordinator(
@@ -207,7 +203,8 @@ public sealed class RecordingCoordinator(
         {
             // Nothing was recorded, so there is nothing to keep: a folder left
             // behind would be queued, fail to transcribe, and say so.
-            SessionStore.Discard(session);
+            SessionStore.MarkForDiscard(session);
+            SessionStore.RemoveDiscarded(session);
             Publish(RecordingState.Ready);
             throw;
         }
@@ -221,10 +218,14 @@ public sealed class RecordingCoordinator(
     private async Task StopCoreAsync(DateTimeOffset now, string reason, CancellationToken cancellationToken)
     {
         var session = current!;
+        cancellationToken.ThrowIfCancellationRequested();
+        var startedManually = session.Trigger == SessionTrigger.Manual;
+        var discard = AutoRecordPolicy.ShouldDiscard(startedManually, reason, now - session.StartedAt, autoRecord.Options);
+        if (discard) SessionStore.MarkForDiscard(session);
         CaptureStopResult result;
         try
         {
-            result = await capture.StopAsync(cancellationToken).ConfigureAwait(false);
+            result = await capture.StopAsync(discard ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -239,10 +240,9 @@ public sealed class RecordingCoordinator(
         autoRecord.RecordingStopped(reason);
         Publish(RecordingState.Ready);
 
-        var startedManually = session.Trigger == SessionTrigger.Manual;
-        if (AutoRecordPolicy.ShouldDiscard(startedManually, reason, now - session.StartedAt, autoRecord.Options))
+        if (discard)
         {
-            var removed = SessionStore.Discard(session);
+            var removed = SessionStore.RemoveDiscarded(session);
             RecordingCompleted?.Invoke(this, new CompletedRecording(session, reason, Discarded: true, Settled: removed));
             return;
         }
