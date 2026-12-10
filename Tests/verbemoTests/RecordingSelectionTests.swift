@@ -32,7 +32,7 @@ struct RecordingSelectionTests {
             .first { $0.identifier?.rawValue == "meeting.title" })
         let expected = navigatedAway ? "Previous meeting" : "New recording"
         #expect(title.stringValue == expected)
-        #expect(session.stop(reason: "manual") == !saveFails)
+        #expect(session.stop(reason: "manual").finished == !saveFails)
         // Match AppController.present: window state first, library publication second.
         app.update(state: .idle, elapsed: nil)
         library.setActiveRecording(nil)

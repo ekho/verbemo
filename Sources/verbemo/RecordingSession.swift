@@ -42,8 +42,7 @@ final class RecordingSession {
         }
     }
 
-    /// What started this session. Manual recordings are never stopped or
-    /// discarded automatically: if you pressed the button, you meant it.
+    /// What started this session, independently of how recording stops.
     enum Trigger: String {
         case manual
         case micActivity = "mic-activity"
@@ -93,7 +92,8 @@ final class RecordingSession {
     private var recordingStopped = false
     private var ordinaryStarted = false
     private var ordinaryStartedAt: Date?
-    private var stopResult: Bool?
+    typealias StopResult = (finished: Bool, duration: TimeInterval)
+    private var stopResult: StopResult?
 
     func updateCallObservation(_ observations: [CallObservation], now: Date = Date()) {
         if integrationCall == nil {
@@ -369,11 +369,11 @@ final class RecordingSession {
 
     private var elapsedMs: Int { max(0, Int(Date().timeIntervalSince(startedAt) * 1000)) }
 
-    private func closeDirectPeriod() {
+    private func closeDirectPeriod(at ended: Date = Date()) {
         participantRecorder?.close()
         callAudio?.tracks = participantSnapshot?.tracks ?? []
         if let index = callAudio?.periods.indices.last, callAudio?.periods[index].endMs == nil {
-            callAudio?.periods[index].endMs = elapsedMs
+            callAudio?.periods[index].endMs = max(0, Int(ended.timeIntervalSince(startedAt) * 1000))
         }
     }
 
@@ -463,14 +463,13 @@ final class RecordingSession {
 
     /// Stop both tracks, write meta.json, and drop the in-progress manifest.
     ///
-    /// Returns whether meta.json was written — whether the folder is now a
-    /// finished session, rather than one that the next launch's recovery
-    /// has to finish from its manifest. Only a finished one can be queued.
+    /// Duration ends at the stop request, before audio and file cleanup. Only a
+    /// session with durable metadata can be queued without manifest recovery.
     @discardableResult
-    func stop(reason: String = "manual") -> Bool {
+    func stop(reason: String = "manual", at ended: Date = Date()) -> StopResult {
         if let stopResult { return stopResult }
         recordingStopped = true
-        closeDirectPeriod()
+        closeDirectPeriod(at: ended)
         audioPreparation?.cancel()
         audioConsumer?.cancel()
         let capture = audioCapture, preparing = audioPreparation, consuming = audioConsumer
@@ -481,17 +480,17 @@ final class RecordingSession {
         }
         watchdog?.invalidate()
         watchdog = nil
-        if pausedSince != nil { resume() }
+        if pausedSince != nil { resume(at: ended) }
         mic.stop()
         system.stop()
 
-        let ended = Date()
         let iso = ISO8601DateFormatter()
+        let length = ended.timeIntervalSince(startedAt)
 
         var meta: [String: Any] = [
             "started": iso.string(from: startedAt),
             "ended": iso.string(from: ended),
-            "duration_seconds": callAudio == nil ? Int(ended.timeIntervalSince(startedAt)) : Int(ceil(ended.timeIntervalSince(startedAt))),
+            "duration_seconds": callAudio == nil ? Int(length) : Int(ceil(length)),
             "files": audioFiles,
             "start_offset_ms": audioOffsets,
             "trigger": trigger.rawValue,
@@ -536,7 +535,6 @@ final class RecordingSession {
             finished = false
         }
 
-        let length = ended.timeIntervalSince(startedAt)
         let systemHeardSomething = lastSystemSoundAt != nil
         Analytics.track(.recordingFinished, [
             .trigger: .text(trigger.rawValue),
@@ -549,8 +547,9 @@ final class RecordingSession {
                 .durationBucket: Analytics.durationBucket(seconds: length),
             ])
         }
-        stopResult = finished
-        return finished
+        let result = (finished, length)
+        stopResult = result
+        return result
     }
 
     /// Attach/detach optional live-ASR consumers without touching the durable
@@ -589,10 +588,9 @@ final class RecordingSession {
         system.isMuted = true
     }
 
-    func resume() {
+    func resume(at now: Date = Date()) {
         guard isPaused else { return }
         isPaused = false
-        let now = Date()
         participantRecorder?.setPaused(false, at: now)
         if let since = pausedSince {
             pausedFor += now.timeIntervalSince(since)
@@ -632,10 +630,7 @@ final class RecordingSession {
 
     // MARK: - discarding
 
-    /// Delete the whole session folder. Used for automatic recordings that
-    /// turned out to be too short to be a meeting — a mic that opened for a
-    /// few seconds is a false positive, and keeping it means the recordings
-    /// folder fills with rubbish nobody deletes.
+    /// Remove the session before final transcription when it falls below the configured minimum.
     func discard() {
         Analytics.track(.recordingDiscarded, [
             .trigger: .text(trigger.rawValue),

@@ -129,6 +129,10 @@ struct RecordingWorkspaceTests {
         app.showActiveRecording()
         #expect(app.navigation.destination == .allMeetings)
         #expect(app.panel.contentView?.allDescendants.first { $0.identifier?.rawValue == "recording-bar" }?.isHiddenOrHasHiddenAncestor == false)
+        let bar = try #require(app.panel.contentView?.allDescendants.first { $0 is RecordingBarView })
+        #expect(bar.allDescendants.contains {
+            ($0 as? NSButton)?.accessibilityLabel() == localised("Stop recording", "Остановить запись")
+        })
         app.hide()
         #expect(starts == 1)
         #expect(app.recordingBarIsVisible)

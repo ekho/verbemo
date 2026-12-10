@@ -137,10 +137,30 @@ struct RecordingSessionTests {
         try session.start(systemAudioScope: "all")
         #expect(exists(session.dir.appendingPathComponent(".recording.json")))
 
-        #expect(session.stop(reason: "manual"))
+        #expect(session.stop(reason: "manual").finished)
 
         #expect(try meta(in: session.dir)["stop_reason"] as? String == "manual")
         #expect(!exists(session.dir.appendingPathComponent(".recording.json")))
+    }
+
+    @Test(arguments: [29.9, 30.0])
+    func manualStopUsesClickTimeWhenFinalizationCrossesMinimum(elapsed: TimeInterval) throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var now = Date()
+        let session = try RecordingSession(root: root, mic: FakeMicRecorder(), system: FakeSystemRecorder()) { data, url in
+            if url.lastPathComponent == "meta.json" { now.addTimeInterval(1) }
+            try data.write(to: url)
+        }
+        try session.start()
+        now = session.startedAt.addingTimeInterval(elapsed)
+        let result = session.stop(reason: "manual", at: now)
+        #expect(result.finished)
+        #expect(now.timeIntervalSince(session.startedAt) > 30)
+        #expect(AutoRecordController.shouldDiscard(
+            trigger: session.trigger, reason: "manual", duration: result.duration,
+            settings: Config.AutoRecordSettings()) == (elapsed < 30))
+        #expect(try meta(in: session.dir)["duration_seconds"] as? Int == Int(elapsed))
     }
 
     /// A track that never delivered a buffer has no audio for an offset to
@@ -185,7 +205,7 @@ struct RecordingSessionTests {
             })
         try session.start(systemAudioScope: "all")
 
-        #expect(!session.stop(reason: "call-ended"),
+        #expect(!session.stop(reason: "call-ended").finished,
                 "a folder without meta.json was reported finished, and would be queued")
 
         #expect(!exists(session.dir.appendingPathComponent("meta.json")))

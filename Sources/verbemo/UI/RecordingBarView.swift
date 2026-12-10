@@ -33,7 +33,7 @@ final class RecordingBarView: NSStackView {
         time.textColor = StudioStyle.muted
         for (button, symbol, label, selector) in [
             (pause, "pause", localised("Pause recording", "Приостановить запись"), #selector(pauseClicked)),
-            (stop, "stop.fill", localised("Stop and save recording", "Остановить и сохранить запись"), #selector(stopClicked))
+            (stop, "stop.fill", localised("Stop recording", "Остановить запись"), #selector(stopClicked))
         ] {
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
             button.setAccessibilityLabel(label)

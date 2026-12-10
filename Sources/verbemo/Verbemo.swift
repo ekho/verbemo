@@ -850,8 +850,9 @@ final class AppController {
             autoRecord.noteManualStart()
             startSession(trigger: .manual, context: currentContext())
         } else {
+            let stoppedAt = Date()
             autoRecord.noteManualStop()
-            stopSession(reason: "manual")
+            stopSession(reason: "manual", at: stoppedAt)
         }
     }
 
@@ -1135,21 +1136,20 @@ final class AppController {
 
     private static let startFailedBanner = "recording-start-failed"
 
-    private func stopSession(reason: String = "manual") {
+    private func stopSession(reason: String = "manual", at ended: Date = Date()) {
         if let recordingActivity {
             ProcessInfo.processInfo.endActivity(recordingActivity)
             self.recordingActivity = nil
         }
         guard let session else { return }
         session.installLiveAudioSinks(mic: nil, system: nil)
-        let finished = session.stop(reason: reason)
+        let (finished, duration) = session.stop(reason: reason, at: ended)
         let cleanup = Task { [weak self] in
             await session.finishCapture()
             self?.recordingCleanup = nil
             if reason == "call-changed", let self, !isStopping { autoRecord.resumeAfterCallChange() }
         }
         recordingCleanup = cleanup
-        let duration = Date().timeIntervalSince(session.startedAt)
         FileHandle.standardError.write(Data(
             "○ stopped (\(reason)) · \(Self.format(duration)) · \(session.dir.path)\n".utf8
         ))
