@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Verbemo.Core.Sessions;
 using System.Text.RegularExpressions;
 using static Verbemo.Core.MCP.McpContract;
 
@@ -62,6 +63,8 @@ public static class McpLibrary
             try
             {
                 using var directory = root.Directory(relative)!;
+                using var discarded = directory.File(SessionStore.DiscardMarker);
+                if (discarded is not null) continue;
                 using var meta = directory.File("meta.json"); using var marker = directory.File(".recording.json"); if (meta is null && marker is null && !runtime.Recording.ContainsKey(relative)) continue;
                 using var meeting = ReadMeeting(runtime, root, relative, archives: false, transcriptOnly: false, calendarDetails: false);
                 var speaking = meeting.Current.Names.Where(x => meeting.Current.Transcript?.Labels?.Contains(x.Key) == true && !Unknown(x.Key) && x.Value.Participant is not null).Select(x => x.Value.Participant!).ToHashSet();
@@ -96,6 +99,7 @@ public static class McpLibrary
         try
         {
             read = new(root.Directory(relative)!, runtime.Check, reservation); reservation = null;
+            if (read.Open(SessionStore.DiscardMarker) is not null) throw new McpFailure("meeting_not_found");
             if (read.Open(".transcript-commit") is not null) throw new McpFailure("artifact_not_ready");
             var marker = read.Open(".recording.json"); var savedMeta = read.Open("meta.json"); var metadata = savedMeta ?? marker ?? throw new McpFailure("data_unreadable"); read.MetadataFile = metadata;
             var meta = Metadata(metadata, runtime.Check, transcriptOnly, calendarDetails); var metadataHash = read.HashFile(savedMeta is null ? ".recording.json" : "meta.json", metadata); var id = MeetingId(runtime.Root, relative); var warnings = new JsonArray();

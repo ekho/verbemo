@@ -34,6 +34,7 @@ public static class SessionInventory
     /// </summary>
     public static bool IsSession(string directory) =>
         !Path.GetFileName(directory).StartsWith('.')
+        && !File.Exists(Path.Combine(directory, SessionStore.DiscardMarker))
         && (File.Exists(Path.Combine(directory, "meta.json")) || File.Exists(Path.Combine(directory, ".recording.json")));
 
     public static async Task<IReadOnlyList<SessionListItem>> ScanAsync(string rootDirectory, CancellationToken cancellationToken = default)

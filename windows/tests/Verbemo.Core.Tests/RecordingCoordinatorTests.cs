@@ -115,11 +115,13 @@ public sealed class RecordingCoordinatorTests
     }
 
     [Theory]
-    [InlineData(2, true)]
-    [InlineData(44, true)]
-    [InlineData(45, false)]
-    public async Task Default_three_second_start_still_discards_only_short_automatic_recordings(
-        int recordedCallSeconds, bool discard)
+    [InlineData(2, false, true)]
+    [InlineData(29, false, true)]
+    [InlineData(30, false, false)]
+    [InlineData(7, true, true)]
+    [InlineData(30, true, false)]
+    public async Task Automatic_start_discards_short_recordings_at_automatic_or_manual_stop(
+        int recordedCallSeconds, bool manualStop, bool discard)
     {
         using var root = new TemporaryDirectory();
         var capture = new InspectableCapture();
@@ -140,8 +142,15 @@ public sealed class RecordingCoordinatorTests
         Assert.True(coordinator.State.IsRecording);
 
         var released = Started.AddSeconds(3 + recordedCallSeconds);
-        await coordinator.ObserveAsync(Released(released));
-        await coordinator.ObserveAsync(Released(released.AddSeconds(15)));
+        if (manualStop)
+        {
+            await coordinator.StopAsync(released, "manual");
+        }
+        else
+        {
+            await coordinator.ObserveAsync(Released(released));
+            await coordinator.ObserveAsync(Released(released.AddSeconds(15)));
+        }
 
         Assert.False(coordinator.State.IsRecording);
         Assert.Equal(discard, discarded);

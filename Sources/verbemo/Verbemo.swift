@@ -850,8 +850,9 @@ final class AppController {
             autoRecord.noteManualStart()
             startSession(trigger: .manual, context: currentContext())
         } else {
+            let stoppedAt = Date()
             autoRecord.noteManualStop()
-            stopSession(reason: "manual")
+            stopSession(reason: "manual", at: stoppedAt)
         }
     }
 
@@ -1135,21 +1136,21 @@ final class AppController {
 
     private static let startFailedBanner = "recording-start-failed"
 
-    private func stopSession(reason: String = "manual") {
+    private func stopSession(reason: String = "manual", at ended: Date = Date()) {
         if let recordingActivity {
             ProcessInfo.processInfo.endActivity(recordingActivity)
             self.recordingActivity = nil
         }
         guard let session else { return }
         session.installLiveAudioSinks(mic: nil, system: nil)
-        let finished = session.stop(reason: reason)
+        let result = session.stop(reason: reason, at: ended, settings: Config.autoRecord())
+        let duration = ended.timeIntervalSince(session.startedAt)
         let cleanup = Task { [weak self] in
             await session.finishCapture()
             self?.recordingCleanup = nil
             if reason == "call-changed", let self, !isStopping { autoRecord.resumeAfterCallChange() }
         }
         recordingCleanup = cleanup
-        let duration = Date().timeIntervalSince(session.startedAt)
         FileHandle.standardError.write(Data(
             "○ stopped (\(reason)) · \(Self.format(duration)) · \(session.dir.path)\n".utf8
         ))
@@ -1158,40 +1159,18 @@ final class AppController {
         present(.idle, elapsed: nil)
         adoptPendingRoot()
 
-        // A mic that opened for a few seconds was never a meeting. Throwing
-        // these away is what keeps the recordings folder worth opening — but
-        // only ever for recordings we started ourselves, and only when the
-        // recording ended because the meeting did. The rule itself lives on
-        // AutoRecordController, which is the type that knows how long each
-        // way of ending waits before it fires; what is left of the recording
-        // once that wait is taken out is what gets compared.
-        let settings = Config.autoRecord()
-        if AutoRecordController.shouldDiscard(
-            trigger: session.trigger, reason: reason, duration: duration, settings: settings) {
-            let meeting = duration
-                - (AutoRecordController.trailingQuiet(for: reason, settings: settings) ?? 0)
-            FileHandle.standardError.write(Data(
-                ("discarded \(session.dir.lastPathComponent): \(Int(meeting))s of meeting in "
-                    + "\(Int(duration))s of recording is under the \(Int(settings.minDuration))s "
-                    + "minimum for an automatic recording\n").utf8
-            ))
-            liveTransitions.append { [self, liveTranscription] in
-                await cleanup.value
-                await liveTranscription.finishRecording()
-                session.discard()
-                processingFinished()
-            }
-            return
+        if case .discardFailed(let message) = result {
+            notifyUser(title: localised("Couldn’t remove short recording", "Не удалось удалить короткую запись"),
+                       body: message)
         }
-
         let dir = session.dir
         // A folder whose meta.json could not be written is not a session yet:
         // queued, it failed at once for want of one and put a "transcription
         // failed" banner over a recording that had not failed at all. Its
         // manifest is kept, and the next launch's recovery finishes it and
         // hands it to the queue.
-        let queue = finished ? transcription : nil
-        if !finished {
+        let queue = result == .saved ? transcription : nil
+        if result == .needsRecovery {
             FileHandle.standardError.write(Data(
                 ("not queued: \(dir.lastPathComponent) has no meta.json yet — recovery "
                     + "finishes it at the next launch\n").utf8))

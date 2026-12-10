@@ -103,7 +103,13 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         {
             if (!recording.Discarded && recording.Settled) processing.Enqueue(recording.Session.Directory);
             SessionsChanged?.Invoke(this, EventArgs.Empty);
-            if (recording.Discarded) return;
+            if (recording.Discarded)
+            {
+                if (!recording.Settled)
+                    Notify(T("Couldn’t remove the short recording", "Не удалось удалить короткую запись"),
+                        recording.Session.Directory, NotificationKind.Error);
+                return;
+            }
             _ = analytics.RecordAsync("recording_finished", new Dictionary<string, object?>
             {
                 ["trigger"] = TriggerName(recording.Session.Trigger),
@@ -422,7 +428,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         }
     }
 
-    public Task StopManualAsync() => coordinator.StopAsync(DateTimeOffset.Now, "manual");
+    public Task StopManualAsync(DateTimeOffset clickedAt) => coordinator.StopAsync(clickedAt, "manual");
 
     public Task TogglePauseAsync() => coordinator.TogglePauseAsync();
 

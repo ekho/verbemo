@@ -279,11 +279,9 @@ enum SettingsSchema {
             Entry(["auto_record", "min_duration_seconds"],
                   localised("Discard meetings shorter than", "Выбрасывать встречи короче"),
                   localised(
-                      "A mic that opened for a few seconds was never a meeting. The wait before "
-                          + "stopping doesn't count. Automatic recordings only.",
-                      "Микрофон, открытый на несколько секунд, встречей не был. Ожидание перед "
-                          + "остановкой не считается. Только для автоматических записей."),
-                  .number(unit: localised("seconds", "с")), default: 45),
+                      "Applies when you stop recording manually, too. The automatic stop delay is excluded.",
+                      "Порог действует и при ручной остановке. Время ожидания автоостановки не учитывается."),
+                  .number(unit: localised("seconds", "с")), default: 30),
             Entry(["auto_record", "silence_stop_minutes"],
                   localised("Stop after silence on both tracks", "Останавливать после тишины на обеих дорожках"),
                   localised(

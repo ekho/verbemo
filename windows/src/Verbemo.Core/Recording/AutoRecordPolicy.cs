@@ -212,15 +212,16 @@ public sealed class AutoRecordPolicy(AutoRecordOptions initial)
     }
 
     /// <summary>
-    /// Whether a finished automatic recording was too short to have been a meeting.
+    /// Whether a finished recording was too short to keep.
     /// The length compared is the meeting's, not the file's: the recording runs on
     /// for as long as the stop rule waits, and left in terms of the file the
     /// comparison could never be true — which is how the macOS discard once
     /// shipped unreachable and kept every nineteen-second join.
     /// </summary>
-    public static bool ShouldDiscard(bool manual, string reason, TimeSpan duration, AutoRecordOptions options)
+    public static bool ShouldDiscard(bool startedManually, string reason, TimeSpan duration, AutoRecordOptions options)
     {
-        if (manual) return false;
+        if (reason == "manual") return duration < options.MinimumDuration;
+        if (startedManually) return false;
         TimeSpan? quiet = reason switch
         {
             "call-ended" => options.StopDelay,

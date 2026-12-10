@@ -48,6 +48,38 @@ public sealed class SessionStoreTests
     }
 
     [Fact]
+    public void Discard_can_remove_a_recording_when_it_cannot_write_the_discard_marker()
+    {
+        using var root = new TemporaryDirectory();
+        var store = new SessionStore(root.Path, 42);
+        var session = store.Start(Started, null, SessionTrigger.Manual, null);
+        Directory.CreateDirectory(Path.Combine(session.Directory, ".recording-discarded"));
+
+        SessionStore.MarkForDiscard(session);
+        Assert.True(SessionStore.RemoveDiscarded(session));
+        Assert.False(Directory.Exists(session.Directory));
+    }
+
+    [Fact]
+    public void Locked_crash_marker_cannot_restore_a_discarded_recording()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var root = new TemporaryDirectory();
+        var store = new SessionStore(root.Path, 42);
+        var session = store.Start(Started, "Call", SessionTrigger.MicrophoneActivity, "KTalk.exe");
+        var marker = Path.Combine(session.Directory, ".recording.json");
+        using (File.Open(marker, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            SessionStore.MarkForDiscard(session);
+            Assert.False(SessionStore.RemoveDiscarded(session));
+            Assert.False(Processing.SessionInventory.IsSession(session.Directory));
+        }
+
+        Assert.Empty(store.RecoverInterrupted(Started.AddMinutes(1), _ => false));
+        Assert.False(File.Exists(Path.Combine(session.Directory, "meta.json")));
+    }
+
+    [Fact]
     public void An_orphaned_marker_is_adopted_as_an_interrupted_session()
     {
         using var root = new TemporaryDirectory();

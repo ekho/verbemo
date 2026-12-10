@@ -8,6 +8,7 @@ import Testing
 /// leaves behind, what `stop` writes and in which order, and what the watchdog
 /// calls a stall.
 final class FakeMicRecorder: MicTrackRecorder {
+    var onStop: (() -> Void)?
     var startError: Error?
     var writesFile = true
     private(set) var started = false
@@ -31,7 +32,7 @@ final class FakeMicRecorder: MicTrackRecorder {
         started = true
         if writesFile { try Data(repeating: 1, count: 64).write(to: url) }
     }
-    func stop() { stopped = true }
+    func stop() { stopped = true; onStop?() }
     func follow(callApps families: [String]) {}
     func checkRoute() {}
     func installLiveAudioSink(_ sink: LiveAudioBufferRelay.Sink?) {}
@@ -137,10 +138,115 @@ struct RecordingSessionTests {
         try session.start(systemAudioScope: "all")
         #expect(exists(session.dir.appendingPathComponent(".recording.json")))
 
-        #expect(session.stop(reason: "manual"))
+        #expect(session.stop(reason: "manual") == .saved)
 
         #expect(try meta(in: session.dir)["stop_reason"] as? String == "manual")
         #expect(!exists(session.dir.appendingPathComponent(".recording.json")))
+    }
+
+    @Test(arguments: [29.9, 30.0])
+    func manualStopUsesClickTimeWhenFinalizationCrossesMinimum(elapsed: TimeInterval) throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var now = Date()
+        let mic = FakeMicRecorder()
+        mic.onStop = { now.addTimeInterval(1) }
+        let session = try RecordingSession(root: root, mic: mic, system: FakeSystemRecorder())
+        try session.start()
+        now = session.startedAt.addingTimeInterval(elapsed)
+        let result = session.stop(reason: "manual", at: now, settings: Config.AutoRecordSettings())
+        #expect(now.timeIntervalSince(session.startedAt) > 30)
+        #expect(result == (elapsed < 30 ? .discarded : .saved))
+        if elapsed < 30 {
+            #expect(!exists(session.dir))
+        } else {
+            #expect(try meta(in: session.dir)["duration_seconds"] as? Int == 30)
+        }
+    }
+
+    @Test(.freshHome)
+    func shortManualStopCannotBeListedOrRecoveredWhileCaptureRetires() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var publishedMetadata = false
+        let session = try RecordingSession(root: root, trigger: .micActivity,
+            mic: FakeMicRecorder(), system: FakeSystemRecorder()) { data, url in
+            if url.lastPathComponent == "meta.json" { publishedMetadata = true }
+            try data.write(to: url)
+        }
+        try session.start()
+        let result = session.stop(reason: "manual", at: session.startedAt.addingTimeInterval(7),
+                                  settings: Config.AutoRecordSettings())
+        #expect(result == .discarded)
+        #expect(!publishedMetadata)
+        #expect(!exists(session.dir))
+        #expect(SessionInventory.sessionFolders(in: root).isEmpty)
+        #expect(RecordingSession.recoverInterrupted(root: root).isEmpty)
+        await session.finishCapture()
+    }
+
+    @Test(.freshHome)
+    func shortRecordingCanBeDeletedWhenNewWritesFail() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var diskFull = false
+        let mic = FakeMicRecorder()
+        mic.onStop = { #expect(RecordingSession.inProgress(root: root).isEmpty) }
+        let session = try RecordingSession(root: root, mic: mic, system: FakeSystemRecorder()) { data, url in
+            if diskFull { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url)
+        }
+        try session.start()
+        diskFull = true
+        #expect(session.stop(at: session.startedAt.addingTimeInterval(7), settings: Config.AutoRecordSettings()) == .discarded)
+        #expect(!exists(session.dir))
+    }
+
+    @Test(.freshHome)
+    func lockedRecordingMarkerDoesNotRestoreDiscardedMeeting() async throws {
+        let root = try makeRoot()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let session = try RecordingSession(root: root, mic: FakeMicRecorder(), system: FakeSystemRecorder())
+        try session.start()
+        let marker = session.dir.appendingPathComponent(".recording.json")
+        // Simulate the next launch with a dead owner and non-empty audio.
+        var manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: marker)) as? [String: Any])
+        manifest["pid"] = 999_999
+        try JSONSerialization.data(withJSONObject: manifest).write(to: marker)
+        let tracks = try #require(manifest["files"] as? [String: String])
+        try Data(repeating: 1, count: 8192).write(to: session.dir.appendingPathComponent(try #require(tracks["mic"])))
+        try fm.setAttributes([.immutable: true], ofItemAtPath: marker.path)
+        defer { try? fm.setAttributes([.immutable: false], ofItemAtPath: marker.path) }
+
+        let result = session.stop(at: session.startedAt.addingTimeInterval(7), settings: Config.AutoRecordSettings())
+        guard case .discardFailed = result else { Issue.record("Expected a cleanup error"); return }
+        #expect(RecordingSession.inProgress(root: root).isEmpty)
+        #expect(RecordingSession.recoverInterrupted(root: root).isEmpty)
+        #expect(SessionInventory.sessionFolders(in: root).isEmpty)
+        await session.finishCapture()
+    }
+
+    @Test(.enabled(if: getuid() != 0))
+    func failedDirectoryRemovalDoesNotRearmRecovery() async throws {
+        let root = try makeRoot()
+        let fm = FileManager.default
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+            try? fm.removeItem(at: root)
+        }
+        let session = try RecordingSession(root: root, mic: FakeMicRecorder(), system: FakeSystemRecorder())
+        try session.start()
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        let result = session.stop(at: session.startedAt.addingTimeInterval(7), settings: Config.AutoRecordSettings())
+        guard case .discardFailed = result else {
+            Issue.record("Expected the read-only parent to prevent removal of the session folder")
+            return
+        }
+        #expect(!exists(session.dir.appendingPathComponent(".recording.json")))
+        #expect(!exists(session.dir.appendingPathComponent("meta.json")))
+        #expect(RecordingSession.recoverInterrupted(root: root).isEmpty)
+        await session.finishCapture()
     }
 
     /// A track that never delivered a buffer has no audio for an offset to
@@ -185,7 +291,7 @@ struct RecordingSessionTests {
             })
         try session.start(systemAudioScope: "all")
 
-        #expect(!session.stop(reason: "call-ended"),
+        #expect(session.stop(reason: "call-ended") == .needsRecovery,
                 "a folder without meta.json was reported finished, and would be queued")
 
         #expect(!exists(session.dir.appendingPathComponent("meta.json")))

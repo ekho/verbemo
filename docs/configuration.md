@@ -70,7 +70,7 @@ only values that differ from the defaults. A compact example:
     "calendar": false,
     "start_delay_seconds": 12,
     "stop_delay_seconds": 15,
-    "min_duration_seconds": 45,
+    "min_duration_seconds": 30,
     "silence_stop_minutes": 10,
     "max_duration_minutes": 300,
     "apps": ["us.zoom", "com.google.Chrome"],

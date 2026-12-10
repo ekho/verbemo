@@ -4,6 +4,26 @@ import Testing
 
 @Suite(.serialized, .freshHome) @MainActor
 struct RecordingSelectionTests {
+    @Test(.speaking(.english))
+    func discardedRecordingLeavesNoLibraryRowOrRecoveryWarning() async throws {
+        let session = try RecordingSession(root: Home.current.url, mic: FakeMicRecorder(), system: FakeSystemRecorder())
+        try session.start()
+        let app = ApplicationWindow()
+        defer { app.hide() }
+        let library = MeetingLibraryController(root: Home.current.url, hostWindow: app.panel)
+        library.setActiveRecording(.init(dir: session.dir, title: "Short meeting", started: session.startedAt,
+                                         paused: false, liveStatus: .idle))
+        #expect(session.stop(at: session.startedAt.addingTimeInterval(7),
+                             settings: Config.AutoRecordSettings()) == .discarded)
+        library.setActiveRecording(nil)
+        await library.settled()
+        let table = try #require(library.listContentView.allDescendants.compactMap { $0 as? MeetingTableView }.first)
+        #expect(table.numberOfRows == 0)
+        let warning = try #require(library.serviceViews.first { $0.identifier?.rawValue == "meeting.operation-error" })
+        #expect(warning.isHidden)
+        await session.finishCapture()
+    }
+
     @Test(.speaking(.english), arguments: [false, true], [false, true])
     func stoppingPreservesTheMeetingBeingRead(navigatedAway: Bool, saveFails: Bool) async throws {
         let root = Home.current.url.appendingPathComponent("meetings")
@@ -32,7 +52,7 @@ struct RecordingSelectionTests {
             .first { $0.identifier?.rawValue == "meeting.title" })
         let expected = navigatedAway ? "Previous meeting" : "New recording"
         #expect(title.stringValue == expected)
-        #expect(session.stop(reason: "manual") == !saveFails)
+        #expect(session.stop(reason: "manual") == (saveFails ? .needsRecovery : .saved))
         // Match AppController.present: window state first, library publication second.
         app.update(state: .idle, elapsed: nil)
         library.setActiveRecording(nil)

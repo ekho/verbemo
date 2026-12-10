@@ -237,7 +237,7 @@ struct CallIntegrationRecordingTests {
             }
         }
         controller.stopRecording = { reason in
-            #expect(active?.stop(reason: reason) == true)
+            #expect(active?.stop(reason: reason) == .saved)
             active = nil
         }
         controller.tick()
@@ -266,7 +266,7 @@ struct CallIntegrationRecordingTests {
         await first.finishCapture()
         controller.resumeAfterCallChange()
         let second = try #require(active)
-        #expect(second.stop())
+        #expect(second.stop() == .saved)
         await second.finishCapture()
         #expect(sessions.count == 2)
         #expect(first.dir != second.dir)
