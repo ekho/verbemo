@@ -1006,6 +1006,7 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
     }
 
     private func autoRecordRow() -> NSView {
+        let minimum = Config.autoRecord().minDuration.formatted()
         autoRecord.target = self
         autoRecord.action = #selector(autoRecordToggled)
         return SetupLayout.row(
@@ -1015,8 +1016,8 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
                 "Начинать запись, когда приложение звонка берёт микрофон")),
             detail: SetupLayout.detail(
                 localised(
-                    "And stop when it lets go. A call shorter than 45 seconds is thrown away.",
-                    "И заканчивать, когда отпустит. Звонок короче 45 секунд выбрасывается."),
+                    "And stop when it lets go. A call shorter than \(minimum) seconds is thrown away.",
+                    "И заканчивать, когда отпустит. Звонок короче \(minimum) с выбрасывается."),
                 lines: 2, width: 520))
     }
 

@@ -46,13 +46,17 @@ struct AutoRecordTests {
             trigger: .micActivity, reason: "call-ended-confirmed", duration: minimum - 1, settings: settings))
     }
 
-    /// If you pressed the button, nine seconds of it were nine seconds you
-    /// meant. The guard is on the trigger, not on the reason, so it holds even
-    /// when a manual recording happens to be stopped by one of the auto rules.
-    @Test("A nine-second manual recording is kept")
-    func manualIsNeverDiscarded() {
-        #expect(!AutoRecordController.shouldDiscard(
-            trigger: .manual, reason: "manual", duration: 9, settings: settings))
+    @Test func manualStopUsesConfiguredMinimum() {
+        #expect(settings.minDuration == 30)
+        for trigger in [RecordingSession.Trigger.micActivity, .manual] {
+            #expect(AutoRecordController.shouldDiscard(
+                trigger: trigger, reason: "manual", duration: 7, settings: settings))
+            #expect(!AutoRecordController.shouldDiscard(
+                trigger: trigger, reason: "manual", duration: 30, settings: settings))
+        }
+    }
+
+    @Test func automaticStopKeepsManuallyStartedRecording() {
         #expect(!AutoRecordController.shouldDiscard(
             trigger: .manual, reason: "call-ended", duration: 9, settings: settings))
     }
@@ -107,7 +111,7 @@ struct AutoRecordTests {
     /// started while verbemo was being reinstalled.
     @Test("A recording we ended ourselves is never discarded")
     func reasonsWeChoseAreKept() {
-        for reason in ["app-quit", "max-duration", "manual", "system-sleep"] {
+        for reason in ["app-quit", "max-duration", "system-sleep"] {
             #expect(!AutoRecordController.shouldDiscard(
                 trigger: .micActivity, reason: reason, duration: 5, settings: settings))
         }

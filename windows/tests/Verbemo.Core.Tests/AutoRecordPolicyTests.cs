@@ -170,7 +170,11 @@ public sealed class AutoRecordPolicyTests
     [InlineData(false, "call-ended", 61, false)]
     [InlineData(false, "max-duration", 20, false)]
     [InlineData(true, "call-ended", 5, false)]
-    public void Only_short_automatic_meetings_are_discarded_measured_without_the_stop_wait(
+    [InlineData(true, "manual", 7, true)]
+    [InlineData(false, "manual", 7, true)]
+    [InlineData(true, "manual", 45, false)]
+    [InlineData(false, "manual", 45, false)]
+    public void Short_meetings_are_discarded_measured_without_the_stop_wait(
         bool manual, string reason, int seconds, bool discard)
     {
         var options = new AutoRecordOptions(true, TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(15),

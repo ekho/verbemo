@@ -135,7 +135,7 @@ public sealed class AutoRecordSettings
     public int StopDelaySeconds { get; set; } = 15;
 
     [JsonPropertyName("min_duration_seconds")]
-    public int MinimumDurationSeconds { get; set; } = 45;
+    public int MinimumDurationSeconds { get; set; } = 30;
 
     [JsonPropertyName("silence_stop_minutes")]
     public int SilenceStopMinutes { get; set; } = 10;

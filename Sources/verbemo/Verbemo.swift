@@ -1158,13 +1158,6 @@ final class AppController {
         present(.idle, elapsed: nil)
         adoptPendingRoot()
 
-        // A mic that opened for a few seconds was never a meeting. Throwing
-        // these away is what keeps the recordings folder worth opening — but
-        // only ever for recordings we started ourselves, and only when the
-        // recording ended because the meeting did. The rule itself lives on
-        // AutoRecordController, which is the type that knows how long each
-        // way of ending waits before it fires; what is left of the recording
-        // once that wait is taken out is what gets compared.
         let settings = Config.autoRecord()
         if AutoRecordController.shouldDiscard(
             trigger: session.trigger, reason: reason, duration: duration, settings: settings) {
@@ -1173,7 +1166,7 @@ final class AppController {
             FileHandle.standardError.write(Data(
                 ("discarded \(session.dir.lastPathComponent): \(Int(meeting))s of meeting in "
                     + "\(Int(duration))s of recording is under the \(Int(settings.minDuration))s "
-                    + "minimum for an automatic recording\n").utf8
+                    + "recording minimum\n").utf8
             ))
             liveTransitions.append { [self, liveTranscription] in
                 await cleanup.value

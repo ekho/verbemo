@@ -366,7 +366,7 @@ enum Config {
         /// the input for longer would still fool this, and nobody has measured
         /// one.
         var stopDelay: TimeInterval = Config.defaultNumber(.autoRecordStopDelay)
-        /// Auto-recordings shorter than this are deleted, not transcribed.
+        /// Minimum duration for a manual stop or a detected end of an automatic meeting.
         var minDuration: TimeInterval = Config.defaultNumber(.autoRecordMinDuration)
         /// Hard ceiling on any auto-recording.
         var maxDuration: TimeInterval = Config.defaultNumber(.autoRecordMaxDuration) * 60

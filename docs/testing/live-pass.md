@@ -186,7 +186,8 @@ duration, its state, and the speakers. Rename a speaker and confirm it reaches
 the other.
 
 **C9 — A short call is thrown away.** Join and leave inside `min_duration`
-(45 seconds by default). No session should be kept.
+(30 seconds by default). No session should be kept. Repeat with the Stop Recording
+button before the threshold and verify the session is discarded there as well.
 
 Do not judge this by the timer. The recording keeps running until the far end
 has been quiet for `stop_delay` (15 seconds), so it will be a little longer
