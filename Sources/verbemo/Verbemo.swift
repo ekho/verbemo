@@ -1143,7 +1143,8 @@ final class AppController {
         }
         guard let session else { return }
         session.installLiveAudioSinks(mic: nil, system: nil)
-        let (finished, duration) = session.stop(reason: reason, at: ended)
+        let result = session.stop(reason: reason, at: ended, settings: Config.autoRecord())
+        let duration = ended.timeIntervalSince(session.startedAt)
         let cleanup = Task { [weak self] in
             await session.finishCapture()
             self?.recordingCleanup = nil
@@ -1158,33 +1159,18 @@ final class AppController {
         present(.idle, elapsed: nil)
         adoptPendingRoot()
 
-        let settings = Config.autoRecord()
-        if AutoRecordController.shouldDiscard(
-            trigger: session.trigger, reason: reason, duration: duration, settings: settings) {
-            let meeting = duration
-                - (AutoRecordController.trailingQuiet(for: reason, settings: settings) ?? 0)
-            FileHandle.standardError.write(Data(
-                ("discarded \(session.dir.lastPathComponent): \(Int(meeting))s of meeting in "
-                    + "\(Int(duration))s of recording is under the \(Int(settings.minDuration))s "
-                    + "recording minimum\n").utf8
-            ))
-            liveTransitions.append { [self, liveTranscription] in
-                await cleanup.value
-                await liveTranscription.finishRecording()
-                session.discard()
-                processingFinished()
-            }
-            return
+        if case .discardFailed(let message) = result {
+            notifyUser(title: localised("Couldn’t remove short recording", "Не удалось удалить короткую запись"),
+                       body: message)
         }
-
         let dir = session.dir
         // A folder whose meta.json could not be written is not a session yet:
         // queued, it failed at once for want of one and put a "transcription
         // failed" banner over a recording that had not failed at all. Its
         // manifest is kept, and the next launch's recovery finishes it and
         // hands it to the queue.
-        let queue = finished ? transcription : nil
-        if !finished {
+        let queue = result == .saved ? transcription : nil
+        if result == .needsRecovery {
             FileHandle.standardError.write(Data(
                 ("not queued: \(dir.lastPathComponent) has no meta.json yet — recovery "
                     + "finishes it at the next launch\n").utf8))

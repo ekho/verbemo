@@ -92,7 +92,10 @@ final class RecordingSession {
     private var recordingStopped = false
     private var ordinaryStarted = false
     private var ordinaryStartedAt: Date?
-    typealias StopResult = (finished: Bool, duration: TimeInterval)
+    enum StopResult: Equatable {
+        case saved, needsRecovery, discarded
+        case discardFailed(String)
+    }
     private var stopResult: StopResult?
 
     func updateCallObservation(_ observations: [CallObservation], now: Date = Date()) {
@@ -176,7 +179,7 @@ final class RecordingSession {
     /// considers folders that have a meta.json (upstream issue #8).
     /// Nonisolated because `inProgress(root:)` reads it from the command line,
     /// where there is no main actor to be on.
-    nonisolated private static let manifestFile = ".recording.json"
+    nonisolated static let manifestFile = ".recording.json"
 
     // Track-liveness watchdog. Both .caf files grow continuously while their
     // capture is healthy; a track whose file freezes mid-session (a call app
@@ -466,7 +469,8 @@ final class RecordingSession {
     /// Duration ends at the stop request, before audio and file cleanup. Only a
     /// session with durable metadata can be queued without manifest recovery.
     @discardableResult
-    func stop(reason: String = "manual", at ended: Date = Date()) -> StopResult {
+    func stop(reason: String = "manual", at ended: Date = Date(),
+              settings: Config.AutoRecordSettings? = nil) -> StopResult {
         if let stopResult { return stopResult }
         recordingStopped = true
         closeDirectPeriod(at: ended)
@@ -484,8 +488,31 @@ final class RecordingSession {
         mic.stop()
         system.stop()
 
-        let iso = ISO8601DateFormatter()
         let length = ended.timeIntervalSince(startedAt)
+        let systemHeardSomething = lastSystemSoundAt != nil
+        Analytics.track(.recordingFinished, [
+            .trigger: .text(trigger.rawValue),
+            .durationBucket: Analytics.durationBucket(seconds: length),
+            .liveUsed: .flag(liveAudioEverInstalled),
+            .systemAudio: .flag(systemHeardSomething),
+        ])
+        if !systemHeardSomething, length > 60 {
+            Analytics.track(.systemTrackSilent, [
+                .durationBucket: Analytics.durationBucket(seconds: length),
+            ])
+        }
+
+        if let settings, AutoRecordController.shouldDiscard(
+            trigger: trigger, reason: reason, duration: length, settings: settings) {
+            let result = discard(duration: length)
+            if result == .discarded {
+                FileHandle.standardError.write(Data(
+                    "discarded \(dir.lastPathComponent): \(reason), below the \(settings.minDuration)s minimum\n".utf8))
+            }
+            stopResult = result
+            return result
+        }
+        let iso = ISO8601DateFormatter()
 
         var meta: [String: Any] = [
             "started": iso.string(from: startedAt),
@@ -522,32 +549,19 @@ final class RecordingSession {
         // that refuses meta.json keeps the manifest, rewritten without our
         // pid so that the next recovery adopts it instead of taking it for a
         // recording still in progress.
-        let finished: Bool
+        let result: StopResult
         do {
             if let callAudio { meta["call_audio"] = try callAudio.jsonValue() }
             if captureSource == .failed { meta["capture_failure"] = sourceError ?? "Source unavailable" }
             try writeFile(Self.json(meta), dir.appendingPathComponent("meta.json"))
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.manifestFile))
-            finished = true
+            result = .saved
         } catch {
             Self.reportMetaFailure(error, in: dir)
             writeManifest(stopped: meta)
-            finished = false
+            result = .needsRecovery
         }
 
-        let systemHeardSomething = lastSystemSoundAt != nil
-        Analytics.track(.recordingFinished, [
-            .trigger: .text(trigger.rawValue),
-            .durationBucket: Analytics.durationBucket(seconds: length),
-            .liveUsed: .flag(liveAudioEverInstalled),
-            .systemAudio: .flag(systemHeardSomething),
-        ])
-        if !systemHeardSomething, length > 60 {
-            Analytics.track(.systemTrackSilent, [
-                .durationBucket: Analytics.durationBucket(seconds: length),
-            ])
-        }
-        let result = (finished, length)
         stopResult = result
         return result
     }
@@ -630,14 +644,20 @@ final class RecordingSession {
 
     // MARK: - discarding
 
-    /// Remove the session before final transcription when it falls below the configured minimum.
-    func discard() {
-        Analytics.track(.recordingDiscarded, [
-            .trigger: .text(trigger.rawValue),
-            .durationBucket: Analytics.durationBucket(
-                seconds: Date().timeIntervalSince(startedAt)),
-        ])
-        try? FileManager.default.removeItem(at: dir)
+    /// Revoke crash recovery before unlinking audio. No finished metadata is published.
+    private func discard(duration: TimeInterval) -> StopResult {
+        let fm = FileManager.default
+        do {
+            let manifest = dir.appendingPathComponent(Self.manifestFile)
+            if fm.fileExists(atPath: manifest.path) { try fm.removeItem(at: manifest) }
+            try fm.removeItem(at: dir)
+            Analytics.track(.recordingDiscarded, [
+                .trigger: .text(trigger.rawValue), .durationBucket: Analytics.durationBucket(seconds: duration),
+            ])
+            return .discarded
+        } catch {
+            return .discardFailed(error.localizedDescription)
+        }
     }
 
     // MARK: - what is being recorded right now

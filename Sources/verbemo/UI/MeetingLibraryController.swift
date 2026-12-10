@@ -98,7 +98,7 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         if let previous = activeRecording, value == nil {
             if let saved = SessionInventory.item(for: previous.dir) {
                 stoppedRecording = saved
-            } else {
+            } else if FileManager.default.fileExists(atPath: previous.dir.appendingPathComponent(RecordingSession.manifestFile).path) {
                 let reason = localised("Recording metadata could not be saved. The recording is kept for recovery on the next launch.",
                     "Не удалось сохранить сведения о записи. Запись оставлена для восстановления при следующем запуске.")
                 stoppedRecording = .init(dir: previous.dir, name: previous.dir.lastPathComponent,
