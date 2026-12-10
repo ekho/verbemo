@@ -218,10 +218,10 @@ public sealed class AutoRecordPolicy(AutoRecordOptions initial)
     /// comparison could never be true — which is how the macOS discard once
     /// shipped unreachable and kept every nineteen-second join.
     /// </summary>
-    public static bool ShouldDiscard(bool manual, string reason, TimeSpan duration, AutoRecordOptions options)
+    public static bool ShouldDiscard(bool startedManually, string reason, TimeSpan duration, AutoRecordOptions options)
     {
         if (reason == "manual") return duration < options.MinimumDuration;
-        if (manual) return false;
+        if (startedManually) return false;
         TimeSpan? quiet = reason switch
         {
             "call-ended" => options.StopDelay,

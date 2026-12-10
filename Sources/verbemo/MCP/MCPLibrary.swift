@@ -151,6 +151,7 @@ enum MCPLibrary {
             do {
                 guard try root.entryStamp(name)?.isDirectory == true else { continue }
                 let directory = try root.directory(name)
+                if try directory.entryStamp(RecordingSession.discardMarker) != nil { continue }
                 if try directory.entryStamp("meta.json") == nil, try directory.entryStamp(".recording.json") == nil, runtime.recording[name] == nil { continue }
                 let meeting = try readMeeting(root: root, directory: directory, relative: name, runtime: runtime, retainedVersion: "", includeArchives: false)
                 if !runtime.pendingDeletion(name) { meetings.append(ListingMeeting(meeting)); warnings += meeting.warnings }
@@ -182,6 +183,7 @@ enum MCPLibrary {
                 return try SessionLock.withReadLock(descriptor: directory.fd, deadline: min(runtime.deadline, Date().addingTimeInterval(0.25)), check: runtime.check) {
                     try runtime.check()
                     let before = try directory.stamp()
+                    guard try directory.entryStamp(RecordingSession.discardMarker) == nil else { throw MCPFailure(.meetingNotFound) }
                     guard try directory.entryStamp(".transcript-commit") == nil else { throw MCPFailure(.artifactNotReady) }
                     let read = Read(directory: directory, check: runtime.check, scope: transcriptOnly ? .transcript : calendarDetails ? .meeting : .inventory)
                     let marker = try read.bytes(".recording.json")

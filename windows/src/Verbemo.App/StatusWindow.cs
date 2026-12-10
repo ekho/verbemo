@@ -232,13 +232,14 @@ internal sealed class StatusWindow : Window
 
     public async Task ToggleRecordingAsync(bool prompt = true)
     {
+        var clickedAt = DateTimeOffset.Now;
         if (prompt && !runtime.State.IsRecording && StartRecordingAction is { } start) { await start(); return; }
         if (operationPending) return;
         operationPending = true;
         Refresh();
         try
         {
-            if (runtime.State.IsRecording) await runtime.StopManualAsync();
+            if (runtime.State.IsRecording) await runtime.StopManualAsync(clickedAt);
             else
             {
                 liveText.Document.Blocks.Clear();

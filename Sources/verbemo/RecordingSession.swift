@@ -172,6 +172,8 @@ final class RecordingSession {
 
     typealias LiveAudioSink = LiveAudioBufferRelay.Sink
 
+    nonisolated static let discardMarker = ".recording-discarded"
+
     /// Written at start, removed on clean stop. Its presence in a folder with
     /// no meta.json is what tells the next launch "this session was
     /// interrupted" — without it, a crash leaves perfectly good CAF files that
@@ -179,7 +181,7 @@ final class RecordingSession {
     /// considers folders that have a meta.json (upstream issue #8).
     /// Nonisolated because `inProgress(root:)` reads it from the command line,
     /// where there is no main actor to be on.
-    nonisolated static let manifestFile = ".recording.json"
+    nonisolated private static let manifestFile = ".recording.json"
 
     // Track-liveness watchdog. Both .caf files grow continuously while their
     // capture is healthy; a track whose file freezes mid-session (a call app
@@ -370,13 +372,15 @@ final class RecordingSession {
         }
     }
 
-    private var elapsedMs: Int { max(0, Int(Date().timeIntervalSince(startedAt) * 1000)) }
+    private func elapsedMs(at date: Date = Date()) -> Int {
+        max(0, Int(date.timeIntervalSince(startedAt) * 1000))
+    }
 
     private func closeDirectPeriod(at ended: Date = Date()) {
         participantRecorder?.close()
         callAudio?.tracks = participantSnapshot?.tracks ?? []
         if let index = callAudio?.periods.indices.last, callAudio?.periods[index].endMs == nil {
-            callAudio?.periods[index].endMs = max(0, Int(ended.timeIntervalSince(startedAt) * 1000))
+            callAudio?.periods[index].endMs = elapsedMs(at: ended)
         }
     }
 
@@ -412,7 +416,7 @@ final class RecordingSession {
                 throw StartFailure.microphoneAccess
             }
             mic.privacyGate = nil
-            callAudio?.periods.append(.init(mode: .fallback, startMs: elapsedMs, reason: sourceError))
+            callAudio?.periods.append(.init(mode: .fallback, startMs: elapsedMs(), reason: sourceError))
             try startOrdinary(systemAudioScope: scope)
             captureSource = .fallback
             writeManifest()
@@ -443,9 +447,9 @@ final class RecordingSession {
         guard callAudio != nil else { return Self.startOffsets(mic: mic.firstBufferAt, system: system.firstBufferAt) }
         var offsets = participantSnapshot?.offsets ?? [:]
         if ordinaryStarted {
-            let fallback = callAudio?.periods.last?.startMs ?? elapsedMs
-            offsets["mic"] = mic.firstBufferAt.map { max(0, Int($0.timeIntervalSince(startedAt) * 1000)) } ?? fallback
-            offsets["system"] = system.firstBufferAt.map { max(0, Int($0.timeIntervalSince(startedAt) * 1000)) } ?? fallback
+            let fallback = callAudio?.periods.last?.startMs ?? elapsedMs()
+            offsets["mic"] = mic.firstBufferAt.map { elapsedMs(at: $0) } ?? fallback
+            offsets["system"] = system.firstBufferAt.map { elapsedMs(at: $0) } ?? fallback
         }
         return offsets
     }
@@ -648,6 +652,7 @@ final class RecordingSession {
     private func discard(duration: TimeInterval) -> StopResult {
         let fm = FileManager.default
         do {
+            try writeFile(Data(), dir.appendingPathComponent(Self.discardMarker))
             let manifest = dir.appendingPathComponent(Self.manifestFile)
             if fm.fileExists(atPath: manifest.path) { try fm.removeItem(at: manifest) }
             try fm.removeItem(at: dir)
@@ -658,6 +663,12 @@ final class RecordingSession {
         } catch {
             return .discardFailed(error.localizedDescription)
         }
+    }
+
+    nonisolated static func hasRecordingManifest(in dir: URL) -> Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: dir.appendingPathComponent(manifestFile).path)
+            && !fm.fileExists(atPath: dir.appendingPathComponent(discardMarker).path)
     }
 
     // MARK: - what is being recorded right now
@@ -681,7 +692,7 @@ final class RecordingSession {
 
         for dir in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let manifestURL = dir.appendingPathComponent(manifestFile)
-            guard fm.fileExists(atPath: manifestURL.path) else { continue }
+            guard hasRecordingManifest(in: dir) else { continue }
             // A manifest beside a meta.json is litter from a stop that failed
             // to delete it, not a recording: that session has ended, and
             // recoverInterrupted tidies the file away on the next launch.
@@ -729,7 +740,7 @@ final class RecordingSession {
 
         for dir in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let manifestURL = dir.appendingPathComponent(manifestFile)
-            guard fm.fileExists(atPath: manifestURL.path) else { continue }
+            guard hasRecordingManifest(in: dir) else { continue }
             guard !fm.fileExists(atPath: dir.appendingPathComponent("meta.json").path) else {
                 // Clean stop that failed to delete its manifest — tidy up.
                 try? fm.removeItem(at: manifestURL)

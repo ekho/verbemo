@@ -239,11 +239,11 @@ public sealed class RecordingCoordinator(
         autoRecord.RecordingStopped(reason);
         Publish(RecordingState.Ready);
 
-        var manual = session.Trigger == SessionTrigger.Manual;
-        if (AutoRecordPolicy.ShouldDiscard(manual, reason, now - session.StartedAt, autoRecord.Options))
+        var startedManually = session.Trigger == SessionTrigger.Manual;
+        if (AutoRecordPolicy.ShouldDiscard(startedManually, reason, now - session.StartedAt, autoRecord.Options))
         {
-            SessionStore.Discard(session);
-            RecordingCompleted?.Invoke(this, new CompletedRecording(session, reason, Discarded: true, Settled: true));
+            var removed = SessionStore.Discard(session);
+            RecordingCompleted?.Invoke(this, new CompletedRecording(session, reason, Discarded: true, Settled: removed));
             return;
         }
 

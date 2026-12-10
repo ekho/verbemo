@@ -185,6 +185,31 @@ struct RecordingSessionTests {
         await session.finishCapture()
     }
 
+    @Test(.freshHome)
+    func lockedRecordingMarkerDoesNotRestoreDiscardedMeeting() async throws {
+        let root = try makeRoot()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let session = try RecordingSession(root: root, mic: FakeMicRecorder(), system: FakeSystemRecorder())
+        try session.start()
+        let marker = session.dir.appendingPathComponent(".recording.json")
+        // Simulate the next launch with a dead owner and non-empty audio.
+        var manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: marker)) as? [String: Any])
+        manifest["pid"] = 999_999
+        try JSONSerialization.data(withJSONObject: manifest).write(to: marker)
+        let tracks = try #require(manifest["files"] as? [String: String])
+        try Data(repeating: 1, count: 8192).write(to: session.dir.appendingPathComponent(try #require(tracks["mic"])))
+        try fm.setAttributes([.immutable: true], ofItemAtPath: marker.path)
+        defer { try? fm.setAttributes([.immutable: false], ofItemAtPath: marker.path) }
+
+        let result = session.stop(at: session.startedAt.addingTimeInterval(7), settings: Config.AutoRecordSettings())
+        guard case .discardFailed = result else { Issue.record("Expected a cleanup error"); return }
+        #expect(RecordingSession.inProgress(root: root).isEmpty)
+        #expect(RecordingSession.recoverInterrupted(root: root).isEmpty)
+        #expect(SessionInventory.sessionFolders(in: root).isEmpty)
+        await session.finishCapture()
+    }
+
     @Test(.enabled(if: getuid() != 0))
     func failedDirectoryRemovalDoesNotRearmRecovery() async throws {
         let root = try makeRoot()

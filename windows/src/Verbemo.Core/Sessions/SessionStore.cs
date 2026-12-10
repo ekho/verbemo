@@ -31,6 +31,7 @@ public sealed partial class SessionStore(string rootDirectory, int processId)
         set => rootDirectory = value;
     }
 
+    internal const string DiscardMarker = ".recording-discarded";
     private const string MarkerName = ".recording.json";
     private const string MetaName = "meta.json";
 
@@ -84,18 +85,22 @@ public sealed partial class SessionStore(string rootDirectory, int processId)
 
     /// <summary>
     /// Removes a session that should never have been one: a start that captured
-    /// nothing, or an automatic recording too short to have been a meeting.
+    /// nothing, or a recording too short to have been a meeting.
     /// </summary>
-    public static void Discard(SessionHandle session)
+    public static bool Discard(SessionHandle session)
     {
         try
         {
-            if (Directory.Exists(session.Directory)) Directory.Delete(session.Directory, recursive: true);
+            if (!Directory.Exists(session.Directory)) return true;
+            WriteJsonAtomically(Path.Combine(session.Directory, DiscardMarker), true);
+            // Keep the discard decision until the recovery marker is gone.
+            File.Delete(Path.Combine(session.Directory, MarkerName));
+            Directory.Delete(session.Directory, recursive: true);
+            return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // A file still held by a closing device; the empty folder is harmless
-            // and the marker in it keeps it out of the queue.
+            return false;
         }
     }
 
@@ -112,7 +117,7 @@ public sealed partial class SessionStore(string rootDirectory, int processId)
         foreach (var directory in Directory.EnumerateDirectories(rootDirectory))
         {
             var markerPath = Path.Combine(directory, MarkerName);
-            if (!File.Exists(markerPath))
+            if (!File.Exists(markerPath) || File.Exists(Path.Combine(directory, DiscardMarker)))
             {
                 continue;
             }
