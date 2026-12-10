@@ -200,21 +200,28 @@ struct CallIntegrationRecordingTests {
         #expect(stops == ["call-changed"])
     }
 
-    @Test func roomSwitchWritesTwoRecordingsWithTheirOwnMeetingContext() async throws {
+    enum SwitchScenario: CaseIterable {
+        case betweenRooms, telemostToIntegratedKTalk, telemostToMicrophoneKTalk
+    }
+
+    @Test(arguments: SwitchScenario.allCases)
+    func callSwitchWritesTwoRecordingsWithTheirOwnMeetingContext(scenario: SwitchScenario) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let now = Date()
+        var now = Date()
         var settings = Config.AutoRecordSettings()
         settings.calendar = false
-        settings.startDelay = 0
+        settings.startDelay = 3
         let calendar = FakeCalendar()
         calendar.meetings = [FakeCalendar.meeting(id: "scheduled-first-room", start: now)]
-        var reading = observation(date: now, id: "first")
+        let telemost = "ru.yandex.desktop.telemost"
+        var holders = scenario == .betweenRooms ? [] : [telemost]
+        var readings = scenario == .betweenRooms ? [observation(date: now, id: "first")] : []
         var active: RecordingSession?
         var sessions: [RecordingSession] = []
         let controller = AutoRecordController(settings: settings, calendar: calendar, loadSettings: { settings },
-            checkMic: { _ in .init(active: false, names: [], families: [], allHolders: []) },
-            now: { now }, callObservations: { [reading] })
+            checkMic: { _ in .init(active: !holders.isEmpty, names: holders, families: holders, allHolders: holders) },
+            now: { now }, callObservations: { readings })
         controller.currentSession = { active }
         controller.startRecording = { trigger, context in
             do {
@@ -234,11 +241,28 @@ struct CallIntegrationRecordingTests {
             active = nil
         }
         controller.tick()
+        now.addTimeInterval(settings.startDelay)
+        controller.tick()
         let first = try #require(active)
-        reading = observation(date: now, id: "second")
+        var reading = observation(date: now, id: "second")
         reading.call?.title = "Second room"
-        controller.observeCallBoundary([reading])
-        active?.updateCallObservation([reading])
+        if scenario == .telemostToMicrophoneKTalk {
+            holders = ["kontur.talk"]
+            controller.tick()
+            now.addTimeInterval(1)
+            holders = [telemost, "kontur.talk"]
+            controller.tick()
+            now.addTimeInterval(settings.startDelay)
+            holders = ["kontur.talk"]
+            controller.tick()
+            #expect(active === first)
+            now.addTimeInterval(settings.startDelay)
+            controller.tick()
+        } else {
+            readings = [reading]
+            controller.observeCallBoundary(readings)
+            active?.updateCallObservation(readings)
+        }
         await first.finishCapture()
         controller.resumeAfterCallChange()
         let second = try #require(active)
@@ -254,7 +278,14 @@ struct CallIntegrationRecordingTests {
         let secondMeta = try metadata(second)
         #expect(firstMeta["title"] as? String == "Weekly")
         #expect(firstMeta["stop_reason"] as? String == "call-changed")
-        #expect(secondMeta["title"] as? String == "Second room")
+        if scenario != .telemostToMicrophoneKTalk {
+            #expect(secondMeta["title"] as? String == "Second room")
+        }
+        if scenario != .betweenRooms {
+            #expect(first.context.appFamilies == [telemost])
+            #expect(first.integrationCall == nil)
+            #expect(second.context.appFamilies == ["kontur.talk"])
+        }
         #expect(secondMeta["calendar"] == nil)
     }
 

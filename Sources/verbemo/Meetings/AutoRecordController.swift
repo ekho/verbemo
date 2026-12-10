@@ -131,7 +131,9 @@ final class AutoRecordController {
     private var roomURL: URL?
     private var roomBySource: [CallObservationSource: CallInfo] = [:]
     private var sawCallExit = false
-    private var handoff: (integration: String, previousEvent: CalendarWatcher.Meeting?)?
+    private var handoff: (app: String, requiresIntegration: Bool, previousEvent: CalendarWatcher.Meeting?)?
+    private var startingAppFamilies: [String] = []
+    private var pendingMicSwitch: (app: String, since: Date)?
     private var callUnknown = false
     private let now: () -> Date
     private var timer: Timer?
@@ -248,6 +250,7 @@ final class AutoRecordController {
         micActiveSince = nil
         startFailures = 0
         if !newValue {
+            pendingMicSwitch = nil
             handoff = nil
             notice = nil
             if phase != .recording { phase = .watching }
@@ -301,6 +304,7 @@ final class AutoRecordController {
     /// start a recording on the first tick after wake.
     func noteSystemSleep() {
         handoff = nil
+        pendingMicSwitch = nil
         micActiveSince = nil
         micIdleSince = nil
     }
@@ -331,13 +335,7 @@ final class AutoRecordController {
 
         guard handoff == nil else { return }
         let observations = callObservations()
-        var micSettings = settings
-        // Unavailable integration data must leave ordinary call detection usable.
-        micSettings.ignoreApps += observations.filter {
-            $0.participation != .unknown && (0...5).contains(now.timeIntervalSince($0.observedAt))
-        }.map(\.application.bundleID)
-        let signal = CallIntegrationBridge.signal(microphone: checkMic(micSettings),
-            observations: observations, settings: settings, now: now)
+        let signal = recordingSignal(observations, settings: settings, now: now)
         let mic = signal.microphone
         currentCall = signal.observation
         let relevantID = (currentSession?()?.integrationCall ?? trackedCall)?.integrationID
@@ -358,6 +356,16 @@ final class AutoRecordController {
         }
 
         if let session = currentSession?() {
+            if settings.micActivity, session.trigger != .manual, session.integrationCall == nil, !startingAppFamilies.isEmpty,
+               mic.families.count == 1, let app = mic.families.first, !startingAppFamilies.contains(app) {
+                if pendingMicSwitch?.app != app { pendingMicSwitch = (app, now) }
+                if let pendingMicSwitch, now.timeIntervalSince(pendingMicSwitch.since) >= settings.startDelay {
+                    changeCall(to: app, requiresIntegration: false)
+                    return
+                }
+            } else {
+                pendingMicSwitch = nil
+            }
             observe(session, mic: mic)
             evaluateStop(session: session, settings: settings, now: now, mic: mic)
         } else {
@@ -370,11 +378,30 @@ final class AutoRecordController {
         }
     }
 
+    private func recordingSignal(_ observations: [CallObservation], settings: Config.AutoRecordSettings,
+                                 now: Date) -> CallIntegrationBridge.Signal {
+        var micSettings = settings
+        // Unavailable integration data must leave ordinary call detection usable.
+        micSettings.ignoreApps += observations.filter {
+            $0.participation != .unknown && (0...5).contains(now.timeIntervalSince($0.observedAt))
+        }.map(\.application.bundleID)
+        return CallIntegrationBridge.signal(microphone: checkMic(micSettings),
+            observations: observations, settings: settings, now: now)
+    }
+
     /// Called before the session consumes the same observation. A replacement
     /// room must never update the old recording's title or participants.
     func observeCallBoundary(_ observations: [CallObservation]) {
         guard enabled, handoff == nil, let session = currentSession?(), session.trigger != .manual else { return }
-        guard let original = session.integrationCall ?? trackedCall, let originalCall = original.call else { return }
+        guard let original = session.integrationCall ?? trackedCall, let originalCall = original.call else {
+            guard !startingAppFamilies.isEmpty else { return }
+            let signal = CallIntegrationBridge.signal(microphone: .init(active: false, names: [], families: [], allHolders: []),
+                observations: observations, settings: loadSettings(), now: now())
+            if let joined = signal.observation, joined.call != nil, !startingAppFamilies.contains(joined.application.bundleID) {
+                changeCall(to: joined.application.bundleID, requiresIntegration: true)
+            }
+            return
+        }
         if boundarySession !== session {
             boundarySession = session
             roomURL = originalCall.url
@@ -409,12 +436,16 @@ final class AutoRecordController {
         }
         sawCallExit = false
         if changed {
-            handoff = (value.integrationID, currentEvent)
-            stop("call-changed")
+            changeCall(to: value.application.bundleID, requiresIntegration: true)
         } else {
             roomBySource[source] = next
             if let url = next.url { roomURL = url }
         }
+    }
+
+    private func changeCall(to app: String, requiresIntegration: Bool) {
+        handoff = (app, requiresIntegration, currentEvent)
+        stop("call-changed")
     }
 
     /// The audio devices are free now. Read the latest observation again in
@@ -425,14 +456,18 @@ final class AutoRecordController {
         let settings = loadSettings()
         let time = now()
         guard settings.enabled, currentSession?() == nil, canStartRecording() else { return }
-        let signal = CallIntegrationBridge.signal(microphone: .init(active: false, names: [], families: [], allHolders: []),
-            observations: callObservations(), settings: settings, now: time)
-        guard let joined = signal.observation, joined.integrationID == handoff.integration else { return }
+        let signal = recordingSignal(callObservations(), settings: settings, now: time)
+        let joined = signal.observation
+        if let joined {
+            guard joined.application.bundleID == handoff.app else { return }
+        } else {
+            guard !handoff.requiresIntegration, signal.microphone.families == [handoff.app] else { return }
+        }
         var event = calendar?.bestMatch(for: time)
         if let previous = handoff.previousEvent, let match = event,
            Self.occurrenceKey(previous) == Self.occurrenceKey(match) { event = nil }
         guard settings.micActivity || (settings.calendar && event != nil) else { return }
-        var context = MeetingContext(meeting: event, app: joined.application.name, appFamilies: [joined.application.bundleID])
+        var context = MeetingContext(meeting: event, app: joined?.application.name ?? signal.microphone.names.first, appFamilies: [handoff.app])
         context.applyCall(joined)
         if attemptStart(settings.micActivity ? .micActivity : .calendar, context, now: time) {
             currentEvent = event
@@ -579,6 +614,8 @@ final class AutoRecordController {
         _ trigger: RecordingSession.Trigger, _ context: MeetingContext, now: Date
     ) -> Bool {
         if startRecording?(trigger, context) == true {
+            startingAppFamilies = context.appFamilies
+            pendingMicSwitch = nil
             trackedCall = context.callObservation
             phase = .recording
             startFailures = 0
