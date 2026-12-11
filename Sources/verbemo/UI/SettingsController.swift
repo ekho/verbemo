@@ -205,7 +205,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
                     && $0.path != Config.Key.calendarIDs.path
                     && !SetupForm.settingsCoveredPaths.contains($0.path.joined(separator: "."))
             }
-            let common: Set<String> = ["event_actions", "interface_theme", "interface_language", "window", "calendar", "system_audio", "transcription.language", "transcription.model", "summary.language", "summary.template", "user_name", "user_email", "speaker_names.enabled"]
+            let common: Set<String> = ["event_actions", "event_action_timeout_seconds", "interface_theme", "interface_language", "window", "calendar", "system_audio", "transcription.language", "transcription.model", "summary.language", "summary.template", "user_name", "user_email", "speaker_names.enabled"]
             let rare = NSStackView()
             rare.orientation = .vertical
             rare.alignment = .leading
@@ -788,6 +788,9 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
                 row.control.stringValue = items.joined(separator: ", ")
             case .number, .text:
                 row.control.stringValue = stored.map { "\($0)" } ?? ""
+                if row.entry.path == Config.Key.eventActionTimeout.path {
+                    (row.control as? NSTextField)?.textColor = (stored as? Int ?? 5) > 20 ? .systemOrange : .labelColor
+                }
             case .multilineText:
                 row.control.stringValue = stored as? String
                     ?? row.entry.defaultValue as? String ?? ""
@@ -841,6 +844,12 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
     /// Enter isn't the only way to leave a text field, and a setting that took
     /// effect only when you remembered to press it would be a bug people
     /// blamed on the recorder.
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField, rows.indices.contains(field.tag),
+              rows[field.tag].entry.path == Config.Key.eventActionTimeout.path else { return }
+        commit(rows[field.tag])
+    }
+
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSControl else { return }
         commit(rows[field.tag])
@@ -876,6 +885,19 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
         }
 
         let resolution = SettingsSchema.resolve(input, for: entry)
+        if entry.path == Config.Key.eventActionTimeout.path, let field = row.control as? NSTextField {
+            if case .invalid = resolution {
+                field.textColor = .systemRed
+                field.toolTip = localised("Enter a whole number from 1 to 600.", "Введите целое число от 1 до 600.")
+                field.setAccessibilityHelp(field.toolTip)
+                operationNotice = field.toolTip ?? ""
+                refresh()
+                return
+            }
+            field.textColor = (Int(field.stringValue) ?? 5) > 20 ? .systemOrange : .labelColor
+            field.toolTip = entry.help
+            operationNotice = ""
+        }
         if case .invalid = resolution {
             if entry.path == ["cleanup", "days"] {
                 operationNotice = localised("Enter a positive whole number of days.", "Введите положительное целое число дней.")

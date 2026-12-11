@@ -592,6 +592,10 @@ enum SettingsSchema {
                       "The Dock icon opens it either way.",
                       "Значок в доке открывает его в любом случае."),
                   .toggle, default: true, needsRestart: true),
+            Entry(["event_action_timeout_seconds"], localised("Script time limit (seconds)", "Лимит времени для скриптов (с)"),
+                  localised("Scripts run in parallel. Only deletion waits. Above 20 seconds Verbemo may become unstable.",
+                            "Скрипты работают параллельно. Только удаление ждёт их завершения. При лимите свыше 20 секунд Verbemo может работать нестабильно."),
+                  .number(unit: ""), default: 5),
             Entry(["event_actions"], localised("Event actions", "Действия по событиям"),
                   localised("Run scripts after a meeting event.", "Запускайте скрипты при событиях встречи."),
                   .eventActions, describedAs: localised("none", "нет")),
@@ -749,6 +753,10 @@ enum SettingsSchema {
         case (.text(let raw), .number):
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { return .clear }
+            if entry.path == Config.Key.eventActionTimeout.path {
+                guard text.allSatisfy({ $0.isASCII && $0.isNumber }), let value = Int(text), (1...600).contains(value) else { return .invalid }
+                return value == 5 ? .clear : .set(value)
+            }
             if entry.path == ["cleanup", "days"] {
                 guard let days = Int(text), RecordingCleanup.valid(days: days) else { return .invalid }
                 return .set(days)

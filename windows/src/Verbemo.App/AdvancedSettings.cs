@@ -141,6 +141,32 @@ internal sealed class AdvancedSettings
         if (entry.Kind != SettingKind.Number) view.MaxWidth = multiline ? 520 : 420;
         if (entry.Kind == SettingKind.List) box.MinHeight = 90;
         System.Windows.Automation.AutomationProperties.SetName(box, entry.Label);
+        if (entry.Path == "event_action_timeout_seconds")
+        {
+            var stack = new StackPanel();
+            stack.Children.Add(view);
+            var warning = Ui.Detail("");
+            stack.Children.Add(warning);
+            void UpdateTimeout(bool persist)
+            {
+                var raw = box.Text;
+                var valid = int.TryParse(raw, out var seconds) && raw.All(char.IsAsciiDigit) && seconds is >= 1 and <= 600;
+                var invalid = raw.Length > 0 && !valid;
+                var caution = valid && seconds > 20;
+                warning.Text = invalid ? T("Enter a whole number from 1 to 600.", "Введите целое число от 1 до 600.")
+                    : caution ? entry.Help : "";
+                if (invalid || caution)
+                {
+                    warning.SetResourceReference(TextBlock.ForegroundProperty, Ui.Caution);
+                    box.SetResourceReference(System.Windows.Controls.Control.BorderBrushProperty, Ui.Caution);
+                }
+                else box.ClearValue(System.Windows.Controls.Control.BorderBrushProperty);
+                if (persist && !invalid) Commit(entry, valid && seconds != 5 ? JsonValue.Create(seconds) : null);
+            }
+            box.TextChanged += (_, _) => UpdateTimeout(!refreshing);
+            refreshers.Add(() => { if (!box.IsKeyboardFocusWithin) box.Text = Display(entry, runtime.GetValue(entry.Path)); });
+            return stack;
+        }
         refreshers.Add(() =>
         {
             if (box.IsKeyboardFocusWithin) return;

@@ -48,6 +48,32 @@ struct SummaryRegenerationTests {
         }
     }
 
+    @Test func summaryActionsShareDeadline() async throws {
+        let dir = try SessionFixture.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("slow.sh")
+        try Data("#!/bin/sh\necho started >> starts\nexec /bin/sleep 15\n".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        try await run(FakeModel("claude-cli", answer: "saved")) {
+            var config = Config.raw()
+            config["event_action_timeout_seconds"] = 1
+            config["event_actions"] = ["first", "second"].map { name -> [String: Any] in
+                ["name": name, "script": script.path, "events": ["summary.ready"], "enabled": true]
+            }
+            try Home.current.writeConfig(config)
+            try await PostProcessor.regenerateSummary(dir)
+            let log = dir.appendingPathComponent("transcribe.log")
+            for _ in 0..<100 {
+                if (try? String(contentsOf: log, encoding: .utf8).components(separatedBy: "timed out").count) == 3 { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let messages = try String(contentsOf: log, encoding: .utf8)
+            #expect(messages.contains("first (summary.ready): timed out"))
+            #expect(messages.contains("second (summary.ready): timed out"))
+            #expect(try String(contentsOf: dir.appendingPathComponent("starts"), encoding: .utf8) == "started\nstarted\n")
+        }
+    }
+
     @Test func pendingRequestAndBusySessionNeverCallModel() async throws {
         let dir = try SessionFixture.make()
         defer { try? FileManager.default.removeItem(at: dir) }

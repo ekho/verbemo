@@ -77,6 +77,9 @@ public sealed class AppSettings
     [JsonPropertyName("taskbar_icon")]
     public bool TaskbarIcon { get; set; } = true;
 
+    [JsonPropertyName("event_action_timeout_seconds")]
+    public int EventActionTimeoutSeconds { get; set; } = 5;
+
     [JsonPropertyName("event_actions")]
     public List<EventActionSettings> EventActions { get; set; } = [];
 

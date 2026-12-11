@@ -24,6 +24,7 @@ extension Config {
         case ktalkLaunch = "call_integrations.ktalk.launch_on_start"
         case ktalkSpace = "call_integrations.ktalk.space_url"
         case ktalkAccessibility = "call_integrations.ktalk.accessibility"
+        case eventActionTimeout = "event_action_timeout_seconds"
         case eventActions = "event_actions"
         case transcriptionEnabled = "transcription.enabled"
         case transcriptionEngine = "transcription.engine"

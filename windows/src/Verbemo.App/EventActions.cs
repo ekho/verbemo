@@ -7,13 +7,26 @@ namespace Verbemo.App;
 
 internal static class EventActions
 {
+    private static readonly SemaphoreSlim LogGate = new(1);
+
     internal static void Notify(AppSettings settings, string code, string directory)
     {
-        foreach (var action in settings.EventActions.Where(action => action.Enabled && action.Events.Contains(code)))
-            _ = Task.Run(() => RunAsync(action, code, directory));
+        _ = StartAsync(settings, code, directory);
     }
 
-    private static async Task RunAsync(EventActionSettings action, string code, string directory)
+    internal static async Task StartAsync(AppSettings settings, string code, string directory)
+    {
+        var clock = Stopwatch.StartNew();
+        var limit = TimeSpan.FromSeconds(settings.EventActionTimeoutSeconds is >= 1 and <= 600 ? settings.EventActionTimeoutSeconds : 5);
+        var tasks = settings.EventActions.Where(action => action.Enabled && action.Events.Contains(code))
+            .Select(action => Task.Run(() => RunAsync(action, code, directory, clock, limit))).ToArray();
+        if (tasks.Length == 0) return;
+        var remaining = limit - clock.Elapsed;
+        if (remaining > TimeSpan.Zero)
+            await Task.WhenAny(Task.WhenAll(tasks), Task.Delay(remaining)).ConfigureAwait(false);
+    }
+
+    private static async Task RunAsync(EventActionSettings action, string code, string directory, Stopwatch clock, TimeSpan limit)
     {
         try
         {
@@ -40,8 +53,14 @@ internal static class EventActions
                 info.ArgumentList.Add(code);
                 info.ArgumentList.Add(directory);
             }
+            var remaining = limit - clock.Elapsed;
+            if (remaining <= TimeSpan.Zero)
+            {
+                await LogAsync(directory, action.Name, code, "timed out").ConfigureAwait(false);
+                return;
+            }
+            using var timeout = new CancellationTokenSource(remaining);
             using var process = Process.Start(info) ?? throw new InvalidOperationException("Process did not start.");
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             try { await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested)
             {
@@ -60,8 +79,10 @@ internal static class EventActions
 
     private static async Task LogAsync(string directory, string name, string code, string reason)
     {
+        await LogGate.WaitAsync().ConfigureAwait(false);
         try { await File.AppendAllTextAsync(Path.Combine(directory, "transcribe.log"),
             $"{DateTimeOffset.UtcNow:O} {name} ({code}): {reason}{Environment.NewLine}").ConfigureAwait(false); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Trace.WriteLine(ex.Message); }
+        finally { LogGate.Release(); }
     }
 }

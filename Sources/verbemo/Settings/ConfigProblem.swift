@@ -105,7 +105,9 @@ extension Config {
                 let isFiniteNumber = (found as? NSNumber).map {
                     CFGetTypeID($0) != CFBooleanGetTypeID() && $0.doubleValue.isFinite
                 } == true
-                if key == .mcpPort {
+                if key == .eventActionTimeout {
+                    expected = EventAction.timeout(found) == nil ? localised("1 to 600 seconds", "от 1 до 600 секунд") : nil
+                } else if key == .mcpPort {
                     let number = (found as? NSNumber)?.doubleValue ?? .nan
                     expected = isFiniteNumber && number.rounded() == number && (1024...65535).contains(number)
                         ? nil : localised("an integer from 1024 to 65535", "целое число от 1024 до 65535")

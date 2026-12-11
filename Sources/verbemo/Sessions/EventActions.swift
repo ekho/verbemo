@@ -24,19 +24,48 @@ struct EventAction: Codable, Equatable, Sendable {
     }
 
     static func notify(_ event: String, in directory: URL) {
-        for action in configured where action.enabled && action.events.contains(event) {
+        _ = start(event, in: directory)
+    }
+
+    struct Pending: Sendable {
+        let group: DispatchGroup
+        let deadline: DispatchTime
+
+        func wait() { _ = group.wait(timeout: deadline) }
+    }
+
+    static func timeout(_ raw: Any?) -> Int? {
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              (1...600).contains(number.doubleValue), number.doubleValue.rounded() == number.doubleValue else { return nil }
+        return number.intValue
+    }
+
+    static func start(_ event: String, in directory: URL) -> Pending {
+        let group = DispatchGroup()
+        let config = Config.raw()
+        let seconds = timeout(Config.value(.eventActionTimeout, in: config)) ?? 5
+        let deadline = DispatchTime.now() + .seconds(seconds)
+        let actions = decode(Config.value(.eventActions, in: config)) ?? []
+        for action in actions where action.enabled && action.events.contains(event) {
+            group.enter()
             Task(priority: .utility) {
+                defer { group.leave() }
                 do {
+                    let now = DispatchTime.now()
+                    guard now < deadline else { throw URLError(.timedOut) }
+                    let remaining = Double(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9
                     let result = try await Subprocess.run(executable: action.script,
-                        arguments: [event, directory.path], input: Data(), timeout: 5,
+                        arguments: [event, directory.path], input: Data(), timeout: remaining,
                         currentDirectory: directory)
                     if result.status != 0 {
                         appendSessionLog("\(action.name) (\(event)) exited with status \(result.status)", to: directory)
                     }
                 } catch {
-                    appendSessionLog("\(action.name) (\(event)): \(error.localizedDescription)", to: directory)
+                    let reason = (error as? URLError)?.code == .timedOut ? "timed out" : error.localizedDescription
+                    appendSessionLog("\(action.name) (\(event)): \(reason)", to: directory)
                 }
             }
         }
+        return Pending(group: group, deadline: deadline)
     }
 }

@@ -9,6 +9,22 @@ import Testing
 /// file keeps reading as a list of decisions and a default that improves later
 /// still reaches the user.
 struct SettingsSchemaTests {
+    @Test func eventActionTimeoutBounds() throws {
+        let entry = try #require(SettingsSchema.everyEntry.first { $0.path == ["event_action_timeout_seconds"] })
+        for value in ["0", "601", "1.5", "-1", "abc"] {
+            guard case .invalid = SettingsSchema.resolve(.text(value), for: entry) else {
+                Issue.record("Accepted invalid timeout \(value)"); continue
+            }
+        }
+        for value in [1, 20, 21, 600] {
+            guard case .set(let number) = SettingsSchema.resolve(.text(String(value)), for: entry) else {
+                Issue.record("Rejected valid timeout"); continue
+            }
+            #expect(number as? Int == value)
+        }
+        #expect(entry.defaultValue as? Int == 5)
+    }
+
     private static func entry(
         _ kind: SettingsSchema.Kind, default value: Any
     ) -> SettingsSchema.Entry {

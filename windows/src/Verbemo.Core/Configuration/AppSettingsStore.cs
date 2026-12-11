@@ -171,6 +171,9 @@ public sealed class AppSettingsStore(string configPath, string homeDirectory)
     private static string? Expected(SettingEntry entry, JsonNode value)
     {
         var kind = value.GetValueKind();
+        if (entry.Path == "event_action_timeout_seconds")
+            return kind == JsonValueKind.Number && value.AsValue().TryGetValue<int>(out var seconds) && seconds is >= 1 and <= 600
+                ? null : T("1 to 600 seconds", "от 1 до 600 секунд");
         if (entry.Path == "user_email" && kind == JsonValueKind.String) return null;
         return entry.Kind switch
         {
