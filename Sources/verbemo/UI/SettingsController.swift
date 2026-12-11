@@ -638,7 +638,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
         }
         NSLayoutConstraint.activate([
             label.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
-            entry.path == ["user_email"]
+            entry.path == ["user_email"] || entry.path == ["event_actions"]
                 ? control.widthAnchor.constraint(equalTo: line.widthAnchor)
                 : control.widthAnchor.constraint(equalToConstant: controlWidth),
         ])

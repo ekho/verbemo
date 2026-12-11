@@ -493,6 +493,21 @@ struct SettingsSchemaTests {
 @Suite(.serialized)
 @MainActor
 struct SettingsControllerTests {
+    @Test("Recording settings list each saved action with its switch and delete button", .freshHome)
+    func showsEventActions() throws {
+        try Home.current.writeConfig(["event_actions": [
+            ["name": "Export", "events": ["summary.ready"], "enabled": true, "script": "/opt/export"],
+            ["name": "Archive", "events": ["audio.saved"], "enabled": false, "script": "/opt/archive"]
+        ]])
+        let application = ApplicationWindow()
+        defer { _ = application.stopForTermination() }
+        application.navigate(.recording)
+        let views = application.settings.content(for: .recording).allDescendants
+        let toggles = views.compactMap { $0 as? NSSwitch }.filter { $0.identifier?.rawValue == "event-actions.toggle" }
+        #expect(toggles.map(\.state) == [.on, .off])
+        #expect(views.filter { $0.identifier?.rawValue == "event-actions.delete" }.count == 2)
+    }
+
     @Test("MCP schema fields have a dedicated inline editor", .freshHome(config: #"{"mcp":{"enabled":true}}"#))
     func mcpUsesDedicatedInlineEditor() throws {
         let application = ApplicationWindow()

@@ -174,29 +174,10 @@ internal sealed class AdvancedSettings
 
     private FrameworkElement ActionEditor(SettingEntry entry)
     {
-        var stack = new StackPanel();
-        var (nameField, name) = Ui.Field(T("Name", "Название"));
-        var (pathField, path) = Ui.Field(T("Script path", "Путь к скрипту"));
-        stack.Children.Add(nameField);
-        stack.Children.Add(pathField);
-        var selected = new CheckBox { Content = T("Summary ready", "Сводка готова") + " · summary.ready", IsChecked = true };
-        stack.Children.Add(selected);
-        stack.Children.Add(Ui.Button(T("Save", "Сохранить"), () =>
-        {
-            if (string.IsNullOrWhiteSpace(name.Text) || string.IsNullOrWhiteSpace(path.Text) || selected.IsChecked != true) return;
-            var actions = runtime.Settings.EventActions.ToList();
-            var action = new EventActionSettings { Name = name.Text.Trim(), Script = path.Text.Trim(), Events = ["summary.ready"] };
-            if (actions.Count == 0) actions.Add(action); else actions[0] = action;
-            Commit(entry, JsonSerializer.SerializeToNode(actions, AppSettings.JsonOptions));
-        }));
-        refreshers.Add(() =>
-        {
-            if (stack.IsKeyboardFocusWithin) return;
-            var first = runtime.Settings.EventActions.FirstOrDefault();
-            name.Text = first?.Name ?? "";
-            path.Text = first?.Script ?? "";
-        });
-        return stack;
+        var editor = new EventActionsEditor(() => runtime.Settings,
+            actions => Commit(entry, JsonSerializer.SerializeToNode(actions, AppSettings.JsonOptions)));
+        refreshers.Add(editor.Refresh);
+        return editor;
     }
 
     private string Placeholder(SettingEntry entry) => runtime.DescribeDefault(entry);

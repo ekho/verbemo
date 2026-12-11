@@ -94,6 +94,7 @@ only values that differ from the defaults. A compact example:
   and unreadable configuration revoke access and active transfers. The
   `verbemo mcp [--output-dir <private-client-directory>]` stdio bridge reads
   these settings; it does not start the app. See [MCP connections](mcp.md).
+- In **Settings → Recording → Event actions**, add an action, enter its name and script path, select one or more events, and save. Select a row to edit it. Use its switch to pause or resume it, or the trash button to delete it after confirmation. Multiple actions can subscribe to the same event.
 - On macOS, `event_actions` contains named scripts. A script subscribed to `summary.ready` receives the event code and meeting folder as two arguments after the new summary is saved. The old `on_stop` command is ignored.
 - `transcription.*` covers `enabled`, `engine`, `cloud`, `local_engine`, `model`, and `language`.
   `local_engine` is `parakeet` by default, `whisper`, or `gigaam`; Whisper
