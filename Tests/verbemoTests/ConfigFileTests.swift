@@ -99,7 +99,7 @@ struct ConfigFileTests {
         let engine = CountingEngine()
 
         await #expect(throws: Config.Unreadable.self) {
-            try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+            try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         }
 
         #expect(await engine.calls == 0)

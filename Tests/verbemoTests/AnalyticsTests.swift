@@ -82,7 +82,7 @@ struct AnalyticsCatalogueSettingsTests {
             switch entry.kind {
             case .toggle, .choice:
                 #expect(reportable[key] != nil, "\(key) is a toggle or a choice but not reportable")
-            case .text, .multilineText, .number, .list:
+            case .text, .multilineText, .number, .list, .eventActions:
                 #expect(reportable[key] == nil, "\(key) is free-form and must not be reportable")
             }
         }

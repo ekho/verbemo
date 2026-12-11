@@ -26,7 +26,7 @@ struct RetranscriptionTests {
     func recordingOnlyKeepsAudio() async throws {
         let dir = try Self.rawSession()
         defer { try? FileManager.default.removeItem(at: dir) }
-        try await TranscriptionCoordinator(onStop: { nil }).archiveRecordingOnly(dir)
+        try await TranscriptionCoordinator().archiveRecordingOnly(dir)
         let archive = dir.appendingPathComponent("audio.m4a")
         #expect(try AVAudioFile(forReading: archive).length > 0)
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("mic.caf").path))
@@ -54,7 +54,7 @@ struct RetranscriptionTests {
         let dir = try Self.rawSession()
         defer { try? FileManager.default.removeItem(at: dir) }
         await #expect(throws: (any Error).self) {
-            try await TranscriptionCoordinator(engine: FailingTrackEngine(), onStop: { nil }).transcribeNow(dir)
+            try await TranscriptionCoordinator(engine: FailingTrackEngine()).transcribeNow(dir)
         }
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("transcript.json").path))
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("system.caf").path))
@@ -65,7 +65,7 @@ struct RetranscriptionTests {
         let dir = try Self.rawSession()
         defer { try? FileManager.default.removeItem(at: dir) }
         await #expect(throws: (any Error).self) {
-            try await TranscriptionCoordinator(engine: FailingTrackEngine(empty: true), onStop: { nil }).transcribeNow(dir)
+            try await TranscriptionCoordinator(engine: FailingTrackEngine(empty: true)).transcribeNow(dir)
         }
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("transcript.json").path))
         let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
@@ -178,7 +178,7 @@ struct RetranscriptionTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let engine = MultichannelEngine()
 
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
 
         #expect(await engine.heardChannels == 2)
         let heardURL = try #require(await engine.heardURL)
@@ -207,7 +207,7 @@ struct RetranscriptionTests {
         #expect(!FileManager.default.fileExists(atPath: pcm.path))
 
         let engine = RecordingEngine()
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
 
         // One call per logical track, each on a mono file the length of the
         // recording: the archive was taken apart, not handed over whole.
@@ -335,12 +335,12 @@ struct RetranscriptionTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let claim = SessionClaim.url(dir)
 
-        try await TranscriptionCoordinator(engine: RecordingEngine(), onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: RecordingEngine()).transcribeNow(dir)
         #expect(!FileManager.default.fileExists(atPath: claim.path))
 
         PostProcessor.markForRetranscription(dir)
         await #expect(throws: (any Error).self) {
-            try await TranscriptionCoordinator(engine: BrokenEngine(), onStop: { nil }).transcribeNow(dir)
+            try await TranscriptionCoordinator(engine: BrokenEngine()).transcribeNow(dir)
         }
         #expect(
             !FileManager.default.fileExists(atPath: claim.path),

@@ -9,6 +9,22 @@ import Testing
 /// file keeps reading as a list of decisions and a default that improves later
 /// still reaches the user.
 struct SettingsSchemaTests {
+    @Test func eventActionTimeoutBounds() throws {
+        let entry = try #require(SettingsSchema.everyEntry.first { $0.path == ["event_action_timeout_seconds"] })
+        for value in ["0", "601", "1.5", "-1", "abc"] {
+            guard case .invalid = SettingsSchema.resolve(.text(value), for: entry) else {
+                Issue.record("Accepted invalid timeout \(value)"); continue
+            }
+        }
+        for value in [1, 20, 21, 600] {
+            guard case .set(let number) = SettingsSchema.resolve(.text(String(value)), for: entry) else {
+                Issue.record("Rejected valid timeout"); continue
+            }
+            #expect(number as? Int == value)
+        }
+        #expect(entry.defaultValue as? Int == 5)
+    }
+
     private static func entry(
         _ kind: SettingsSchema.Kind, default value: Any
     ) -> SettingsSchema.Entry {
@@ -468,7 +484,7 @@ struct SettingsSchemaTests {
                     let value = entry.defaultValue as? String
                     #expect(value != nil && options.contains(value!),
                             "\(entry.path) default isn't one of its options")
-                case .text, .multilineText, .list:
+                case .text, .multilineText, .list, .eventActions:
                     #expect(entry.defaultValue is String,
                             "\(entry.path) default should be shown as text")
                 }
@@ -493,6 +509,21 @@ struct SettingsSchemaTests {
 @Suite(.serialized)
 @MainActor
 struct SettingsControllerTests {
+    @Test("Recording settings list each saved action with its switch and delete button", .freshHome)
+    func showsEventActions() throws {
+        try Home.current.writeConfig(["event_actions": [
+            ["name": "Export", "events": ["summary.ready"], "enabled": true, "script": "/opt/export"],
+            ["name": "Archive", "events": ["audio.saved"], "enabled": false, "script": "/opt/archive"]
+        ]])
+        let application = ApplicationWindow()
+        defer { _ = application.stopForTermination() }
+        application.navigate(.recording)
+        let views = application.settings.content(for: .recording).allDescendants
+        let toggles = views.compactMap { $0 as? NSSwitch }.filter { $0.identifier?.rawValue == "event-actions.toggle" }
+        #expect(toggles.map(\.state) == [.on, .off])
+        #expect(views.filter { $0.identifier?.rawValue == "event-actions.delete" }.count == 2)
+    }
+
     @Test("MCP schema fields have a dedicated inline editor", .freshHome(config: #"{"mcp":{"enabled":true}}"#))
     func mcpUsesDedicatedInlineEditor() throws {
         let application = ApplicationWindow()
@@ -537,6 +568,7 @@ struct SettingsControllerTests {
                 let popup = try #require(control as? NSPopUpButton)
                 let values = popup.itemArray.map { $0.representedObject as? String ?? $0.title }
                 #expect(values == options, "\(entry.path) is missing options")
+            case .eventActions: #expect(control is EventActionsControl)
             case .number, .text, .multilineText, .list:
                 #expect(control is NSTextField, "\(entry.path) should be a text field")
             }

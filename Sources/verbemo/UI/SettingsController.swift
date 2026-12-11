@@ -93,6 +93,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
     private struct Row {
         let entry: SettingsSchema.Entry
         let control: NSControl
+        let help: NSTextField
     }
 
     init(hostWindow: NSWindow, calendar: CalendarWatcher = CalendarWatcher()) {
@@ -205,7 +206,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
                     && $0.path != Config.Key.calendarIDs.path
                     && !SetupForm.settingsCoveredPaths.contains($0.path.joined(separator: "."))
             }
-            let common: Set<String> = ["interface_theme", "interface_language", "window", "calendar", "system_audio", "transcription.language", "transcription.model", "summary.language", "summary.template", "user_name", "user_email", "speaker_names.enabled"]
+            let common: Set<String> = ["event_actions", "event_action_timeout_seconds", "interface_theme", "interface_language", "window", "calendar", "system_audio", "transcription.language", "transcription.model", "summary.language", "summary.template", "user_name", "user_email", "speaker_names.enabled"]
             let rare = NSStackView()
             rare.orientation = .vertical
             rare.alignment = .leading
@@ -638,7 +639,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
         }
         NSLayoutConstraint.activate([
             label.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
-            entry.path == ["user_email"]
+            entry.path == ["user_email"] || entry.path == ["event_actions"]
                 ? control.widthAnchor.constraint(equalTo: line.widthAnchor)
                 : control.widthAnchor.constraint(equalToConstant: controlWidth),
         ])
@@ -659,7 +660,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
         help.lineBreakMode = .byWordWrapping
         help.maximumNumberOfLines = 0
         help.preferredMaxLayoutWidth = 460
-        rows.append(Row(entry: entry, control: control))
+        rows.append(Row(entry: entry, control: control, help: help))
 
         let row = NSStackView(views: [line, help])
         row.orientation = .vertical
@@ -702,6 +703,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
             return editor
         }
         switch entry.kind {
+        case .eventActions: return EventActionsControl()
         case .toggle:
             let toggle = NSSwitch()
             toggle.target = self
@@ -772,6 +774,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
             if (row.control as? NSTextField)?.currentEditor() != nil { continue }
             let stored = value(at: row.entry.path, in: config)
             switch row.entry.kind {
+            case .eventActions: (row.control as? EventActionsControl)?.refresh()
             case .toggle:
                 let on = stored as? Bool ?? row.entry.defaultValue as? Bool ?? false
                 (row.control as? NSSwitch)?.state = on ? .on : .off
@@ -786,6 +789,11 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
                 row.control.stringValue = items.joined(separator: ", ")
             case .number, .text:
                 row.control.stringValue = stored.map { "\($0)" } ?? ""
+                if row.entry.path == Config.Key.eventActionTimeout.path {
+                    let high = (stored as? Int ?? 5) > 20
+                    (row.control as? NSTextField)?.textColor = high ? .systemOrange : .labelColor
+                    row.help.textColor = high ? .systemOrange : .secondaryLabelColor
+                }
             case .multilineText:
                 row.control.stringValue = stored as? String
                     ?? row.entry.defaultValue as? String ?? ""
@@ -839,6 +847,12 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
     /// Enter isn't the only way to leave a text field, and a setting that took
     /// effect only when you remembered to press it would be a bug people
     /// blamed on the recorder.
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField, rows.indices.contains(field.tag),
+              rows[field.tag].entry.path == Config.Key.eventActionTimeout.path else { return }
+        commit(rows[field.tag])
+    }
+
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSControl else { return }
         commit(rows[field.tag])
@@ -864,6 +878,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
         let entry = row.entry
         let input: SettingsSchema.Input
         switch entry.kind {
+        case .eventActions: return
         case .toggle:
             input = .flag((row.control as? NSSwitch)?.state == .on)
         case .choice:
@@ -873,6 +888,21 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
         }
 
         let resolution = SettingsSchema.resolve(input, for: entry)
+        if entry.path == Config.Key.eventActionTimeout.path, let field = row.control as? NSTextField {
+            if case .invalid = resolution {
+                field.textColor = .systemRed
+                field.toolTip = localised("Enter a whole number from 1 to 600.", "Введите целое число от 1 до 600.")
+                field.setAccessibilityHelp(field.toolTip)
+                operationNotice = field.toolTip ?? ""
+                refresh()
+                return
+            }
+            let high = (Int(field.stringValue) ?? 5) > 20
+            field.textColor = high ? .systemOrange : .labelColor
+            row.help.textColor = high ? .systemOrange : .secondaryLabelColor
+            field.toolTip = entry.help
+            operationNotice = ""
+        }
         if case .invalid = resolution {
             if entry.path == ["cleanup", "days"] {
                 operationNotice = localised("Enter a positive whole number of days.", "Введите положительное целое число дней.")

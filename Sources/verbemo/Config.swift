@@ -16,14 +16,11 @@ import Foundation
 ///       "calendar": true,
 ///       "auto_record": { "enabled": true, "mic_activity": true, "calendar": false },
 ///       "summary": { "enabled": true, "backend": "auto", "language": "ru" },
-///       "on_stop": "my-hook"
+///       "event_actions": []
 ///     }
 ///
 /// Resolution order for the recordings root: --out flag > config file >
-/// ~/Verbemo Recordings. `on_stop` is a shell command spawned with the session
-/// directory as its argument — after the transcript, the names and the
-/// summary are written, or right after recording when transcription is
-/// disabled.
+/// ~/Verbemo Recordings.
 enum Config {
     /// Where the file is. Asked of `Home` every time rather than fixed at
     /// startup, so that a test runs against a file of its own — see `Home`.
@@ -35,12 +32,6 @@ enum Config {
     static func recordingsDir() -> URL? {
         guard let dir = text(.recordingsDir, in: load()) else { return nil }
         return Home.current.expanding(dir, isDirectory: true)
-    }
-
-    /// Shell command to spawn once a session is finished — transcript, names
-    /// and summary — or right after recording, if transcription is disabled.
-    static func onStop() -> String? {
-        text(.onStop, in: load())
     }
 
     /// Whether finished recordings are transcribed automatically. Default on.

@@ -2,7 +2,7 @@ using System.IO;
 namespace Verbemo.App;
 
 internal sealed class SessionDeletionController(Func<string, IDisposable?> reserve, Action<string> recycle,
-    Func<CancellationToken, Task>? delay = null) : IDisposable
+    Func<CancellationToken, Task>? delay = null, Func<string, Task>? beforeRecycle = null) : IDisposable
 {
     private sealed record Pending(IDisposable Reservation, CancellationTokenSource Cancellation);
     private readonly Dictionary<string, Pending> pending = new(StringComparer.OrdinalIgnoreCase);
@@ -47,9 +47,13 @@ internal sealed class SessionDeletionController(Func<string, IDisposable?> reser
             lock (gate)
             {
                 if (entry.Cancellation.IsCancellationRequested || !pending.Remove(directory)) return;
-                try { recycle(directory); }
-                finally { entry.Reservation.Dispose(); }
             }
+            try
+            {
+                if (beforeRecycle is not null) await beforeRecycle(directory).ConfigureAwait(false);
+                recycle(directory);
+            }
+            finally { entry.Reservation.Dispose(); }
         }
         catch (OperationCanceledException) when (entry.Cancellation.IsCancellationRequested) { }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)

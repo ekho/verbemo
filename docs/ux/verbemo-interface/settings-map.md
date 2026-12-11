@@ -24,7 +24,7 @@
 | `menu_bar_icon` | Общие |
 | `mic_voice_processing` | Запись |
 | `offline_echo_cancellation` | Запись |
-| `on_stop` | Запись |
+| `event_actions`, `event_action_timeout_seconds` | Запись |
 | `recordings_dir` | Хранение и модели |
 | `speaker_names.backend` | Сводка и участники |
 | `speaker_names.enabled` | Сводка и участники |

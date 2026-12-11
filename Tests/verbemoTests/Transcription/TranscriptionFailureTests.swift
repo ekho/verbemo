@@ -28,7 +28,7 @@ struct TranscriptionFailureTests {
 
         for expected in 1...2 {
             await #expect(throws: Flaky.self) {
-                try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+                try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
             }
             #expect(Self.attempts(dir) == expected)
             #expect(!TranscriptionFailurePolicy.hasGivenUp(on: dir))
@@ -36,7 +36,7 @@ struct TranscriptionFailureTests {
                 .map(\.lastPathComponent) == [dir.lastPathComponent])
         }
         await #expect(throws: Flaky.self) {
-            try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+            try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         }
         #expect(Self.attempts(dir) == 3)
         #expect(TranscriptionFailurePolicy.hasGivenUp(on: dir))
@@ -51,7 +51,7 @@ struct TranscriptionFailureTests {
         let engine = FakeEngine("parakeet", answer: { _, _ in throw Refused() })
 
         await #expect(throws: Refused.self) {
-            try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+            try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         }
         #expect(Self.attempts(dir) == 1)
         #expect(TranscriptionFailurePolicy.hasGivenUp(on: dir))
@@ -119,7 +119,7 @@ struct TranscriptionFailureTests {
         let whisper = FakeEngine("whisper", prepareError: { URLError(.networkConnectionLost) })
 
         let coordinator = TranscriptionCoordinator(
-            engines: EngineResolver(environment: .fake(local: { _ in whisper })), onStop: { nil })
+            engines: EngineResolver(environment: .fake(local: { _ in whisper })))
         await coordinator.drainPending(in: recordings.root)
 
         #expect(whisper.counts.prepared == 1)
@@ -146,7 +146,7 @@ struct TranscriptionFailureTests {
             return URLError(.networkConnectionLost)
         })
         let coordinator = TranscriptionCoordinator(
-            engines: EngineResolver(environment: .fake(local: { _ in whisper })), onStop: { nil })
+            engines: EngineResolver(environment: .fake(local: { _ in whisper })))
         await coordinator.drainPending(in: recordings.root)
         #expect(PostProcessor.readTranscript(early) == nil)
 
@@ -172,8 +172,7 @@ struct TranscriptionFailureTests {
         for _ in 1...4 {
             await #expect(throws: URLError.self) {
                 try await TranscriptionCoordinator(
-                    engines: EngineResolver(environment: .fake(cloud: { _ in cloud })),
-                    onStop: { nil }
+                    engines: EngineResolver(environment: .fake(cloud: { _ in cloud }))
                 ).transcribeNow(dir)
             }
         }
@@ -192,7 +191,7 @@ struct TranscriptionFailureTests {
         })
 
         await #expect(throws: CloudHTTP.Failure.self) {
-            try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+            try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         }
         #expect(Self.attempts(dir) == nil)
     }
@@ -207,7 +206,7 @@ struct TranscriptionFailureTests {
             TranscriptSegment(start: 1, end: 1.9, text: "second voice answering", speaker: "B"),
         ] })
 
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
 
         #expect(engine.counts.heard.map(\.lastPathComponent) == ["mixed.m4a"])
         let transcript = try #require(PostProcessor.readTranscript(dir))

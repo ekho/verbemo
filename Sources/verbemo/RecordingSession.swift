@@ -143,6 +143,7 @@ final class RecordingSession {
         manifest["title"] = cleaned
         try writeFile(Self.json(manifest), marker)
         editedTitle = cleaned
+        EventAction.notify("meeting.updated", in: dir)
     }
 
     func associateCalendar(_ meeting: CalendarWatcher.Meeting?) throws {
@@ -159,6 +160,7 @@ final class RecordingSession {
         try writeFile(Self.json(manifest), marker)
         context = updated
         editedTitle = updatedTitle
+        EventAction.notify("meeting.updated", in: dir)
     }
 
     private let mic: MicTrackRecorder
@@ -571,6 +573,7 @@ final class RecordingSession {
             try writeFile(Self.json(meta), dir.appendingPathComponent("meta.json"))
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.manifestFile))
             result = .saved
+            EventAction.notify("audio.saved", in: dir)
         } catch {
             Self.reportMetaFailure(error, in: dir)
             writeManifest(stopped: meta)
@@ -843,6 +846,7 @@ final class RecordingSession {
                 .durationBucket: Analytics.durationBucket(
                     seconds: ended.timeIntervalSince(started ?? ended)),
             ])
+            EventAction.notify("audio.saved", in: dir)
             recovered.append(dir)
         }
 

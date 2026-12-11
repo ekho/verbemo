@@ -43,12 +43,31 @@ struct ParticipantTranscriptionTests {
     @Test func independentCloudInputsIgnoreRecognizerLabelsAndKeepOffsets() async throws {
         let dir = try Self.session()
         defer { try? FileManager.default.removeItem(at: dir) }
+        let probe = Home.current.url.appendingPathComponent("participant-probe.sh")
+        try Data(#"""
+        #!/bin/sh
+        test -s "$2/transcript.json" || exit 2
+        test -s "$2/transcript.md" || exit 3
+        printf '%s\n' "$2" >> "$(dirname "$0")/$1"
+        """#.utf8).write(to: probe)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: probe.path)
+        var config = Config.raw()
+        config["event_actions"] = [["name": "Export", "script": probe.path, "enabled": true,
+                                   "events": ["speakers.ready", "transcript.ready"]]]
+        try Home.current.writeConfig(config)
         let original = try SessionMeta.read(from: dir)
         let engine = FakeEngine("assemblyai", input: .multichannel, answer: { _, _ in
             [.init(start: 0.1, end: 0.8, text: "spoken", speaker: "wrong voice")]
         })
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         let transcript = try #require(PostProcessor.readTranscript(dir))
+        for code in ["transcript.ready", "speakers.ready"] {
+            let receipt = Home.current.url.appendingPathComponent(code)
+            for _ in 0..<100 where !FileManager.default.fileExists(atPath: receipt.path) {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(try String(contentsOf: receipt, encoding: .utf8) == dir.path + "\n")
+        }
         #expect(engine.counts.heard.count == 2)
         #expect(Set(transcript.segments.map(\.speaker)) == Set(original.tracks.map(\.speaker)))
         #expect(transcript.segments.map(\.start_ms) == [600, 1600])
@@ -66,7 +85,7 @@ struct ParticipantTranscriptionTests {
         let speaker = meta.tracks[0].speaker
         try SpeakerNames(speakers: [speaker: .init(name: "Corrected", source: .manual)]).write(to: dir)
         let engine = FakeEngine("whisper")
-        let coordinator = TranscriptionCoordinator(engine: engine, onStop: { nil },
+        let coordinator = TranscriptionCoordinator(engine: engine,
             diarizerFactory: { settings in
                 Issue.record("Known tracks must not load a diarizer")
                 return DiarizationEngine(settings: settings)
@@ -93,7 +112,7 @@ struct ParticipantTranscriptionTests {
                 : [.init(start: 6, end: 7, text: "fallback local", speaker: "1A"),
                    .init(start: 7, end: 8, text: "fallback remote", speaker: "2A")]
         })
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         let transcript = try #require(PostProcessor.readTranscript(dir))
         #expect(engine.counts.heard.count == 3)
         #expect(Set(transcript.segments.map(\.speaker)) == known.union(["me", "them"]))
@@ -120,7 +139,7 @@ struct ParticipantTranscriptionTests {
         let engine = FakeEngine("whisper", answer: { _, _ in
             [.init(start: 0, end: 1, text: "words", words: [.init(start: 0, end: 1, text: "words")])]
         })
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil },
+        try await TranscriptionCoordinator(engine: engine,
             diarizerFactory: { _ in runtime }, modelFingerprint: { _ in "fixture" }).transcribeNow(dir)
         let state = DiarizationState.read(dir)
         #expect(await runtime.heard().count == 1, "Diarization: \(String(describing: state))")
@@ -135,7 +154,7 @@ struct ParticipantTranscriptionTests {
         let meta = try SessionMeta.read(from: dir)
         try TestAudio.write(to: dir.appendingPathComponent(meta.tracks[0].file), seconds: 1) { _, _ in 0 }
         let engine = FakeEngine("whisper")
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         #expect(engine.counts.heard.count == 1)
         #expect(PostProcessor.readTranscript(dir)?.segments.map(\.speaker) == [meta.tracks[1].speaker])
     }

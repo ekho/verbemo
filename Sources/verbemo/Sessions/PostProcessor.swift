@@ -128,12 +128,19 @@ enum PostProcessor {
         defer { SessionClaim.release(root) }
         let transcript = try validate()
         try Task.checkCancellation()
-        if let instruction = request?.additionalInstruction { try MeetingSummaryInstruction.save(instruction, in: root) }
+        if let instruction = request?.additionalInstruction, try MeetingSummaryInstruction.read(in: root) != instruction.trimmingCharacters(in: .whitespacesAndNewlines) {
+            try MeetingSummaryInstruction.save(instruction, in: root)
+            EventAction.notify("meeting.updated", in: root)
+        }
         if request != nil {
             // A one-run destination must never become a configured background retry.
             try SessionState.amend(dir, with: [SessionState.Key.summaryManual: true])
         }
-        try await request?.checkAccess()
+        do { try await request?.checkAccess() }
+        catch {
+            if !(error is CancellationError) && !Task.isCancelled { EventAction.notify("processing.failed", in: root) }
+            throw error
+        }
         try Task.checkCancellation()
         let meta = SessionState.read(root) ?? [:]
         let calendar = meta["calendar"] as? [String: Any]
@@ -173,12 +180,11 @@ enum PostProcessor {
     /// say which steps it is exercising instead of inheriting whatever the
     /// machine owner has turned on this week.
     @discardableResult
-    static func finish(_ dir: URL, policy: Policy = .configured, retryFailed: Bool = false,
-                       stopHook: StopHook.Command? = nil) async -> Work {
+    static func finish(_ dir: URL, policy: Policy = .configured, retryFailed: Bool = false) async -> Work {
         do {
             let root = try validatedSessionRoot(for: dir)
             return try await ProcessingOperations.shared.run(session: root, kind: .postProcessing) {
-                try await finishWork(dir, policy: policy, retryFailed: retryFailed, stopHook: stopHook)
+                try await finishWork(dir, policy: policy, retryFailed: retryFailed)
             }
         } catch is CancellationError {
             return Work()
@@ -228,12 +234,11 @@ enum PostProcessor {
     }
 
     /// The button and command share the explicit retry and its outcome; the sweep uses finish.
-    static func finishManually(_ dir: URL, policy: Policy = .configured,
-                               stopHook: StopHook.Command? = nil) async -> Completion {
+    static func finishManually(_ dir: URL, policy: Policy = .configured) async -> Completion {
         do {
             let root = try validatedSessionRoot(for: dir)
             return try await ProcessingOperations.shared.run(session: root, kind: .postProcessing) {
-                let result = try await finishManuallyWork(dir, policy: policy, stopHook: stopHook)
+                let result = try await finishManuallyWork(dir, policy: policy)
                 if !result.succeeded { ProcessingOperations.shared.reportFailure(result.described) }
                 return result
             }
@@ -249,9 +254,8 @@ enum PostProcessor {
         }
     }
 
-    private static func finishManuallyWork(_ dir: URL, policy: Policy,
-                                           stopHook: StopHook.Command?) async throws -> Completion {
-        let work = try await finishWork(dir, policy: policy, retryFailed: true, stopHook: stopHook)
+    private static func finishManuallyWork(_ dir: URL, policy: Policy) async throws -> Completion {
+        let work = try await finishWork(dir, policy: policy, retryFailed: true)
         if let refusal = manualSummaryRefusal(dir) { return refusal }
         guard !work.isEmpty else { return .nothingToDo }
         let meta = SessionState.read(dir) ?? [:]
@@ -276,8 +280,7 @@ enum PostProcessor {
         return .deferred
     }
 
-    private static func finishWork(_ dir: URL, policy: Policy, retryFailed: Bool,
-                                   stopHook: StopHook.Command?) async throws -> Work {
+    private static func finishWork(_ dir: URL, policy: Policy, retryFailed: Bool) async throws -> Work {
         ProcessingOperations.shared.stage(.postProcessing, artifactDirectory: dir)
         try Task.checkCancellation()
         if let reason = Config.unreadableReason { throw Refusal.configUnreadable(reason) }
@@ -293,20 +296,12 @@ enum PostProcessor {
         }
         let diarization = DiarizationState.persisted(in: dir)
         guard diarization.isFinal else {
-            // A disabled, deferred or failed speaker pass cannot advance to naming
-            // and summary today. It can still deliver its current transcript.
-            if let stopHook, case .valid(let state) = diarization, !state.blocksStopHook {
-                await StopHook.fireWhileClaimedIfOwed(dir, command: stopHook)
-            }
             throw SummaryRegenerationError.unavailable("A finished transcript is required before post-processing.")
         }
 
         let work = try await finishClaimed(dir, meeting: root, policy: policy, retryFailed: retryFailed)
         try RecordingFragments.finishIfSummarized(in: dir)
-        if let stopHook {
-            await StopHook.fireWhileClaimedIfOwed(dir, command: stopHook)
-            try Task.checkCancellation()
-        }
+        try Task.checkCancellation()
         return work
     }
 
@@ -386,9 +381,8 @@ enum PostProcessor {
         for dir in SessionInventory.sessionFolders(in: root) {
             guard !Task.isCancelled else { break }
             // Leave a first automatic speaker attempt to the transcription queue.
-            // Recheck under the claim in finishWork before the hook can run.
-            if DiarizationState.read(dir)?.blocksStopHook == true { continue }
-            let work = await finish(dir, stopHook: { Config.onStop() })
+            if DiarizationState.read(dir)?.awaitsFirstSpeakerPass == true { continue }
+            let work = await finish(dir)
             if !work.isEmpty { finished += 1 }
         }
         return finished

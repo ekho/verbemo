@@ -29,7 +29,7 @@ struct MCPSettings: Sendable {
         "summary.model", "summary.ollama_model", "summary.openai_model",
         "summary.openai_base_url", "summary.openai_compatible", "summary.ollama_base_url",
         "summary.template", "mcp.enabled", "mcp.port",
-        "on_stop", "transcription.openai.api_key_path", "transcription.assemblyai.api_key_path",
+        "transcription.openai.api_key_path", "transcription.assemblyai.api_key_path",
         "transcription.elevenlabs.api_key_path", "summary.api_key_path", "summary.openai_api_key_path",
         "summary.openai_compatible_api_key_path",
     ]
@@ -44,7 +44,7 @@ struct MCPSettings: Sendable {
         for key in selected.sorted() {
             let entry = entries[key]
             let saved = lookup(key)
-            let redacted = secretKeys.contains(key) || key == "on_stop" || key.hasSuffix("api_key_path")
+            let redacted = secretKeys.contains(key) || key.hasSuffix("api_key_path")
             var fields: [String: MCPJSON] = ["key": .string(key), "needs_restart": .bool(entry?.needsRestart ?? false)]
             if redacted {
                 fields["configured"] = .bool(secretConfigured[key] ?? (saved != nil && saved != .null && saved != .string("")))

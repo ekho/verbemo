@@ -93,7 +93,7 @@ struct QueueIdleTests {
             Thread.sleep(forTimeInterval: 0.05)
             return try FakeEngine.speech(audio, call)
         })
-        let coordinator = TranscriptionCoordinator(engine: engine, onStop: { nil })
+        let coordinator = TranscriptionCoordinator(engine: engine)
 
         await coordinator.waitUntilIdle()
         await coordinator.resumePending(root: recordings.root)

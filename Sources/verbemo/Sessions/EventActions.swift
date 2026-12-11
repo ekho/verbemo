@@ -1,0 +1,73 @@
+import Foundation
+
+struct EventAction: Codable, Equatable, Sendable {
+    var name: String
+    var script: String
+    var events: [String]
+    var enabled: Bool
+
+    static func decode(_ raw: Any?) -> [EventAction]? {
+        guard let raw, JSONSerialization.isValidJSONObject(raw),
+              let data = try? JSONSerialization.data(withJSONObject: raw) else { return nil }
+        return try? JSONDecoder().decode([EventAction].self, from: data)
+    }
+
+    static var configured: [EventAction] {
+        guard case .parsed(let json) = Config.file() else { return [] }
+        return decode(Config.value(.eventActions, in: json)) ?? []
+    }
+
+    static func save(_ actions: [EventAction]) -> Bool {
+        guard let data = try? JSONEncoder().encode(actions),
+              let value = try? JSONSerialization.jsonObject(with: data) else { return false }
+        return Config.update(path: Config.Key.eventActions.path, value: value)
+    }
+
+    static func notify(_ event: String, in directory: URL) {
+        _ = start(event, in: directory)
+    }
+
+    struct Pending: Sendable {
+        let group: DispatchGroup
+        let deadline: DispatchTime
+
+        func wait() { _ = group.wait(timeout: deadline) }
+    }
+
+    static func timeout(_ raw: Any?) -> Int? {
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              (1...600).contains(number.doubleValue), number.doubleValue.rounded() == number.doubleValue else { return nil }
+        return number.intValue
+    }
+
+    static func start(_ event: String, in directory: URL) -> Pending {
+        let group = DispatchGroup()
+        guard case .parsed(let config) = Config.file() else { return Pending(group: group, deadline: .now()) }
+        let seconds = timeout(Config.value(.eventActionTimeout, in: config)) ?? 5
+        let deadline = DispatchTime.now() + .seconds(seconds)
+        let actions = decode(Config.value(.eventActions, in: config)) ?? []
+        let logDirectory = event == "meeting.before_delete" ? Home.current.configDirectory : directory
+        let logFile = event == "meeting.before_delete" ? "event-actions.log" : "transcribe.log"
+        for action in actions where action.enabled && action.events.contains(event) {
+            group.enter()
+            Task(priority: .utility) {
+                defer { group.leave() }
+                do {
+                    let now = DispatchTime.now()
+                    guard now < deadline else { throw URLError(.timedOut) }
+                    let remaining = Double(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9
+                    let result = try await Subprocess.run(executable: action.script,
+                        arguments: [event, directory.path], input: Data(), timeout: remaining,
+                        currentDirectory: directory, absoluteDeadline: deadline)
+                    if result.status != 0 {
+                        appendSessionLog("\(action.name) (\(event)) exited with status \(result.status)", to: logDirectory, file: logFile)
+                    }
+                } catch {
+                    let reason = (error as? URLError)?.code == .timedOut ? "timed out" : error.localizedDescription
+                    appendSessionLog("\(action.name) (\(event)): \(reason)", to: logDirectory, file: logFile)
+                }
+            }
+        }
+        return Pending(group: group, deadline: deadline)
+    }
+}

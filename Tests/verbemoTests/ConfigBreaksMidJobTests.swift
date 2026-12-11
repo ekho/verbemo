@@ -64,7 +64,7 @@ struct ConfigBreaksMidJobTests {
             return try FakeEngine.speech(audio, call)
         })
 
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
 
         #expect(FileManager.default.fileExists(
             atPath: dir.appendingPathComponent("transcript.json").path))
@@ -111,27 +111,6 @@ struct ConfigBreaksMidJobTests {
             #expect(PostProcessor.outstanding(dir, policy: .init(names: true, summary: true))
                 .summary, "once the file reads, the summary is still owed")
         }
-    }
-
-    // MARK: - the hook
-
-    @Test("The hook is neither run nor marked while the file is broken, and runs once it is fixed",
-          .freshHome)
-    func hookWaitsForTheFile() async throws {
-        let dir = try TestAudio.rawSession()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let command = "true"
-        try Home.current.writeConfig(["on_stop": command])
-        StopHook.owe(dir)
-        try Home.current.writeConfig(text: Self.broken)
-
-        #expect(!(await StopHook.fireIfOwed(dir)))
-        #expect(SessionState.value(dir, StopHook.key) as? String == StopHook.owed,
-                "the debt was settled while the command could not be read")
-
-        try Home.current.writeConfig(["on_stop": command])
-        #expect(await StopHook.fireIfOwed(dir))
-        #expect(SessionState.value(dir, StopHook.key) as? String == StopHook.fired)
     }
 
     /// `verbemo process --again` cleared the transcript, the names and the

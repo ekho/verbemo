@@ -20,7 +20,6 @@ public sealed record ProcessingLedger(
     int TranscribeAttempts = 0,
     int NamesAttempts = 0,
     int SummaryAttempts = 0,
-    bool HookRan = false,
     bool NamesAsked = false,
     string? LastError = null);
 
@@ -33,8 +32,7 @@ public sealed record ProcessingLedger(
 /// change without using up an attempt; only a failure of the recording itself
 /// counts towards the three a transcription gets. Names and summaries give up
 /// after five tries that reached a model, so a transcript is not re-sent to
-/// every backend at every launch for ever. The on_stop command runs once, after
-/// names and summary are done or definitively skipped.
+/// every backend at every launch for ever.
 /// </remarks>
 public sealed partial class ProcessingCoordinator : IAsyncDisposable
 {
@@ -42,6 +40,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
     public const int LanguageModelAttemptLimit = 5;
 
     private readonly Func<AppSettings> settings;
+    private readonly Func<AppSettings> actionSettings;
     private readonly Func<bool> configReadable;
     private readonly SecretStore secrets;
     private readonly ModelManager models;
@@ -69,9 +68,11 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         HttpClient httpClient,
         AnalyticsService analytics,
         Func<string, AppSettings, ITranscriptionEngine>? localEngineFactory = null,
-        Func<EgressPurpose, IReadOnlyList<LanguageModelBackend>>? languageModelBackends = null)
+        Func<EgressPurpose, IReadOnlyList<LanguageModelBackend>>? languageModelBackends = null,
+        Func<AppSettings>? actionSettings = null)
     {
         this.settings = settings;
+        this.actionSettings = actionSettings ?? settings;
         this.configReadable = configReadable;
         this.secrets = secrets;
         this.models = models;
@@ -207,7 +208,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         if (Path.GetFileName(directory).StartsWith('.')) return false;
         if (!File.Exists(Path.Combine(directory, "meta.json")) || File.Exists(Path.Combine(directory, ".recording.json"))) return false;
         if (Has(directory, "transcribe.failed") || Has(directory, "summary.failed") && Has(directory, TranscriptVersions.RequestFile)) return false;
-        if (Has(directory, "transcribe.off")) return !ReadLedger(directory).HookRan;
+        if (Has(directory, "transcribe.off")) return false;
         if (!Has(directory, "transcript.json") || Has(directory, TranscriptVersions.RequestFile)) return true;
         var current = settings();
         // A session finished while naming or summaries were off stays that way:
@@ -216,7 +217,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         var namesPending = current.SpeakerNames.Enabled && !Has(directory, "speakers.json") && !Has(directory, "speakers.failed") && !Has(directory, "speakers.off");
         var summaryPending = current.Summary.Enabled && (!Has(directory, "summary.md") || Has(directory, "summary.stale"))
                              && !Has(directory, "summary.failed") && !Has(directory, "summary.off");
-        return namesPending || summaryPending || !ReadLedger(directory).HookRan;
+        return namesPending || summaryPending;
     }
 
     public void Enqueue(string sessionDirectory)
@@ -280,6 +281,8 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                     files = new { source = Path.GetFileName(destination) },
                 }, cancellationToken).ConfigureAwait(false);
                 Directory.Move(staging, directory);
+                EventActions.Notify(actionSettings(), "meeting.created", directory);
+                EventActions.Notify(actionSettings(), "audio.saved", directory);
             }
             catch (Exception error)
             {
@@ -375,13 +378,13 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
             engine ??= settings().Transcription.Engine;
             var choice = Path.Combine(directory, "transcribe.engine");
             await AtomicFiles.WriteTextAsync(choice, engine, cancellationToken).ConfigureAwait(false);
-            // on_stop has had its run for this session; a new transcript does not earn another.
-            WriteLedger(directory, new ProcessingLedger(HookRan: ReadLedger(directory).HookRan));
+            WriteLedger(directory, new ProcessingLedger());
             var request = new TranscriptionRequest(engine, range == RecordingRange.Full ? null : range,
                 string.IsNullOrWhiteSpace(summaryInstruction) ? null : summaryInstruction.Trim(),
                 fragment || previous?.PreserveAudio == true || previous?.Range is not null || range != RecordingRange.Full,
                 fragment ? Guid.NewGuid() : null, consentedPlan);
             await AtomicFiles.WriteJsonAsync(Path.Combine(directory, TranscriptVersions.RequestFile), request, cancellationToken).ConfigureAwait(false);
+            if (fragment || summaryInstruction is not null) EventActions.Notify(actionSettings(), "meeting.updated", directory);
             accepted = true;
         }
         finally
@@ -422,7 +425,16 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
             var names = await SpeakerFile.ReadAsync(directory, cancellationToken).ConfigureAwait(false);
             var markdown = TranscriptWriter.RenderMarkdown(await ReadTitleAsync(root, cancellationToken), document, names.Names);
             Publish(root, "summary", T("Writing the summary…", "Создаю сводку…"), true);
-            await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken, additionalInstruction, meetingDirectory: root).ConfigureAwait(false);
+            try
+            {
+                await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken, additionalInstruction, meetingDirectory: root).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                EventActions.Notify(actionSettings(), "processing.failed", root);
+                throw;
+            }
+            EventActions.Notify(actionSettings(), "summary.ready", root);
             foreach (var marker in new[] { "summary.failed", "summary.deferred", "summary.off" }) File.Delete(Path.Combine(directory, marker));
         }
         finally
@@ -463,6 +475,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         await SpeakerFile.WriteAsync(directory, new SpeakerFile.Contents(names,sources) { ParticipantIds = ids, ManualNames = manual }, cancellationToken).ConfigureAwait(false);
         await TranscriptWriter.WriteAsync(directory, title ?? await ReadTitleAsync(directory, cancellationToken), transcript, names, cancellationToken)
             .ConfigureAwait(false);
+        EventActions.Notify(actionSettings(), "meeting.updated", root);
         SessionsChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -501,6 +514,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         }
         await SpeakerFile.WriteAsync(directory,new SpeakerFile.Contents(names,sources) { ParticipantIds = ids, ManualNames = manual },cancellationToken).ConfigureAwait(false);
         await TranscriptWriter.WriteAsync(directory,await ReadTitleAsync(root,cancellationToken),document,names,cancellationToken).ConfigureAwait(false);
+        EventActions.Notify(actionSettings(), "meeting.updated", root);
         SessionsChanged?.Invoke(this,EventArgs.Empty);
     }
 
@@ -543,6 +557,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                             $"{DateTimeOffset.UtcNow:O} {exception}{Environment.NewLine}", CancellationToken.None).ConfigureAwait(false);
                     }
                     catch (Exception logging) when (logging is IOException or UnauthorizedAccessException) { }
+                    EventActions.Notify(actionSettings(), "processing.failed", directory);
                     Publish(directory, "deferred", exception.Message, false);
                     ScheduleRetry(directory, TimeSpan.FromMinutes(10));
                 }
@@ -584,7 +599,6 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
             if (!current.Transcription.Enabled && !Has(directory, TranscriptVersions.RequestFile))
             {
                 await AtomicFiles.WriteTextAsync(Path.Combine(directory, "transcribe.off"), "disabled", cancellationToken).ConfigureAwait(false);
-                await RunHookOnceAsync(directory, cancellationToken).ConfigureAwait(false);
                 Publish(directory, "complete", T("Recording saved (transcription is off)", "Запись сохранена (расшифровка выключена)"), false);
                 return;
             }
@@ -598,7 +612,6 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         var summarySettled = await SummarizeAsync(directory, cancellationToken).ConfigureAwait(false);
         if (!namesSettled || !summarySettled) return;
 
-        await RunHookOnceAsync(directory, cancellationToken).ConfigureAwait(false);
         Publish(directory, "complete", T($"Finished {title}", $"Готово: {title}"), false);
     }
 
@@ -658,6 +671,8 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                 foreach (var marker in new[] { TranscriptVersions.RequestFile, "speakers.off", "summary.off" })
                     File.Delete(Path.Combine(directory, marker));
             }
+            EventActions.Notify(actionSettings(), "transcript.ready", directory);
+            if (transcript.IsDiarized) EventActions.Notify(actionSettings(), "speakers.ready", directory);
             File.Delete(Path.Combine(directory, "transcribe.deferred"));
             SessionsChanged?.Invoke(this, EventArgs.Empty);
             WriteLedger(directory, ReadLedger(directory) with { LastError = null });
@@ -810,6 +825,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         {
             var markdown = await File.ReadAllTextAsync(Path.Combine(directory, "transcript.md"), cancellationToken).ConfigureAwait(false);
             var answer = await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken).ConfigureAwait(false);
+            EventActions.Notify(actionSettings(), "summary.ready", directory);
             File.Delete(Path.Combine(directory, "summary.deferred"));
             _ = analytics.RecordAsync("summary_finished", new Dictionary<string, object?>
             {
@@ -852,6 +868,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         {
             File.Delete(Path.Combine(directory, $"{prefix}.deferred"));
             await AtomicFiles.WriteTextAsync(Path.Combine(directory, $"{prefix}.failed"), failure.Message, cancellationToken).ConfigureAwait(false);
+            EventActions.Notify(actionSettings(), "processing.failed", directory);
             Publish(directory, "failed", failure.Message, false);
             return true;
         }
@@ -864,6 +881,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
     {
         await AtomicFiles.WriteTextAsync(Path.Combine(directory, marker), message, cancellationToken).ConfigureAwait(false);
         WriteLedger(directory, ReadLedger(directory) with { LastError = message });
+        EventActions.Notify(actionSettings(), "processing.failed", directory);
         Publish(directory, "deferred", message, false);
     }
 
@@ -891,6 +909,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                 // The raw tracks stay; a failed compression costs space, not the meeting.
             }
         }
+        EventActions.Notify(actionSettings(), "processing.failed", directory);
         Publish(directory, "failed", message, false);
     }
 
@@ -979,27 +998,6 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         if (!keep && audio.Single is not null) File.Delete(audio.Single);
         var live = Path.Combine(audio.Directory, ".live");
         if (Directory.Exists(live)) Directory.Delete(live, recursive: true);
-    }
-
-    private async Task RunHookOnceAsync(string directory, CancellationToken cancellationToken)
-    {
-        var ledger = ReadLedger(directory);
-        if (ledger.HookRan || !configReadable()) return;
-        WriteLedger(directory, ledger with { HookRan = true });
-        if (settings().OnStop is not { } hook || string.IsNullOrWhiteSpace(hook.Executable)) return;
-        try
-        {
-            var info = new ProcessStartInfo(hook.Executable) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = directory };
-            foreach (var argument in hook.Arguments) info.ArgumentList.Add(argument.Replace("{session}", directory, StringComparison.Ordinal));
-            // A hook may open a viewer such as Notepad. Launch it once, then
-            // let the queue continue while the viewer remains open.
-            using var process = Process.Start(info);
-        }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            await File.AppendAllTextAsync(Path.Combine(directory, "transcribe.log"),
-                $"{DateTimeOffset.UtcNow:O} on_stop: {exception.Message}{Environment.NewLine}", cancellationToken).ConfigureAwait(false);
-        }
     }
 
     private static bool Has(string directory, string name) => File.Exists(Path.Combine(directory, name));

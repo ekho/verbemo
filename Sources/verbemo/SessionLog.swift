@@ -15,9 +15,9 @@ import Foundation
 /// meeting on a nearly full disk could end the process mid-recording. The
 /// throwing API is used instead, and a line that cannot be written is said on
 /// stderr and dropped.
-func appendSessionLog(_ message: String, to dir: URL) {
+func appendSessionLog(_ message: String, to dir: URL, file: String = "transcribe.log") {
     let line = Data("\(ISO8601DateFormatter().string(from: Date())) \(message)\n".utf8)
-    let url = dir.appendingPathComponent("transcribe.log")
+    let url = dir.appendingPathComponent(file)
     // O_APPEND rather than a seek: two processes can log to one session, and
     // an append is placed at the end by the kernel, not by whoever looked last.
     let descriptor = open(url.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)

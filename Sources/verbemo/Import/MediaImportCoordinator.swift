@@ -220,6 +220,8 @@ actor MediaImportCoordinator {
         let destination = uniqueDestination(for: source, at: importedAt)
         try FileManager.default.moveItem(at: staging, to: destination)
         published = true
+        EventAction.notify("meeting.created", in: destination)
+        EventAction.notify("audio.saved", in: destination)
         return .imported(destination.standardizedFileURL.resolvingSymlinksInPath())
     }
 

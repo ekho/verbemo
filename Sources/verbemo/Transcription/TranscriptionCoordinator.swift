@@ -54,7 +54,6 @@ actor TranscriptionCoordinator {
     /// The engine the session in hand was given, for the failure report when
     /// it throws: nil until one was prepared.
     private var current: TranscriptionEngine?
-    private let onStop: @Sendable () -> String?
     private let echoCanceller: EchoCancellerFactory
     private let diarizerFactory: @Sendable (DiarizationSettings) -> any LocalDiarizationRuntime
     private let modelFingerprint: @Sendable (DiarizationModel) async throws -> String
@@ -67,7 +66,6 @@ actor TranscriptionCoordinator {
     /// real wants the configured answer, and wants it decided late.
     init(engine: TranscriptionEngine? = nil,
          operations: ProcessingOperations = .shared,
-         onStop: @escaping @Sendable () -> String? = { Config.onStop() },
          echoCanceller: @escaping EchoCancellerFactory = { try EchoCanceller() },
          diarizerFactory: @escaping @Sendable (DiarizationSettings) -> any LocalDiarizationRuntime = {
              DiarizationEngine(settings: $0)
@@ -81,7 +79,6 @@ actor TranscriptionCoordinator {
          keepAwake: @escaping Wakefulness.Hold = Wakefulness.holdAwake) {
         engines = EngineResolver(fixed: engine)
         self.operations = operations
-        self.onStop = onStop
         self.echoCanceller = echoCanceller
         self.diarizerFactory = diarizerFactory
         self.modelFingerprint = modelFingerprint
@@ -90,7 +87,6 @@ actor TranscriptionCoordinator {
 
     init(engines: EngineResolver,
          operations: ProcessingOperations = .shared,
-         onStop: @escaping @Sendable () -> String? = { Config.onStop() },
          echoCanceller: @escaping EchoCancellerFactory = { try EchoCanceller() },
          diarizerFactory: @escaping @Sendable (DiarizationSettings) -> any LocalDiarizationRuntime = {
              DiarizationEngine(settings: $0)
@@ -104,7 +100,6 @@ actor TranscriptionCoordinator {
          keepAwake: @escaping Wakefulness.Hold = Wakefulness.holdAwake) {
         self.engines = engines
         self.operations = operations
-        self.onStop = onStop
         self.echoCanceller = echoCanceller
         self.diarizerFactory = diarizerFactory
         self.modelFingerprint = modelFingerprint
@@ -116,7 +111,6 @@ actor TranscriptionCoordinator {
     }
 
     /// Queue a finished session. With transcription disabled in config, the
-    /// on_stop hook still fires — it just gets an untranscribed folder.
     func enqueue(_ sessionDir: URL) {
         guard operations.isAccepting else { return }
         guard Config.transcriptionEnabled() || RecordingFragments.canRunWithoutASR(in: sessionDir) else {
@@ -188,10 +182,8 @@ actor TranscriptionCoordinator {
         do {
             await Task.detached(priority: .utility) { TrackCompressor.compress(sessionDir: dir) }.value
             try Task.checkCancellation()
-            StopHook.owe(dir)
         } catch { SessionClaim.release(dir); throw error }
         SessionClaim.release(dir)
-        await StopHook.fireIfOwed(dir, command: onStop())
         try Task.checkCancellation()
     }
 
@@ -492,8 +484,7 @@ actor TranscriptionCoordinator {
         }
     }
 
-    /// One session from end to end: the transcript, then the banner and the
-    /// hook that say it happened.
+    /// Finish transcription and announce its outcome.
     private func transcribeAndAnnounce(_ dir: URL) async throws {
         try Config.requireReadable()
         var attemptedPostProcessing = false
@@ -514,7 +505,7 @@ actor TranscriptionCoordinator {
             case .finishPublishedTranscript:
                 guard !attemptedPostProcessing else { return }
                 if DiarizationState.persisted(in: dir).isFinal {
-                    await PostProcessor.finish(dir, stopHook: onStop)
+                    await PostProcessor.finish(dir)
                 } else {
                     try await processTranscriptStage(dir)
                 }
@@ -542,12 +533,12 @@ actor TranscriptionCoordinator {
            !TranscriptVersions.isRequested(dir),
            let state = DiarizationState.read(dir), state.isOutstanding {
             guard Config.localDiarizationEnabled() || state.request.explicit else {
-                await PostProcessor.finish(dir, stopHook: onStop)
+                await PostProcessor.finish(dir)
                 try Task.checkCancellation()
                 return
             }
             let updated = try await attemptDiarization(dir, state: state)
-            await PostProcessor.finish(dir, stopHook: onStop)
+            await PostProcessor.finish(dir)
             try Task.checkCancellation()
             if updated { notifySpeakersUpdated(dir) }
             return
@@ -611,7 +602,7 @@ actor TranscriptionCoordinator {
             }
         }
 
-        await PostProcessor.finish(dir, stopHook: onStop)
+        await PostProcessor.finish(dir)
         try Task.checkCancellation()
         if updatedSpeakers {
             notifySpeakersUpdated(dir)
@@ -702,7 +693,7 @@ actor TranscriptionCoordinator {
         do {
             let updated = try await runDiarization(dir, explicit: true, expectedRequest: request)
             if updated {
-                await PostProcessor.finish(dir, stopHook: onStop)
+                await PostProcessor.finish(dir)
                 try Task.checkCancellation()
             }
             await releaseEngine()
@@ -777,7 +768,7 @@ actor TranscriptionCoordinator {
         }
         let updated = try await runDiarization(dir, explicit: true)
         if updated {
-            await PostProcessor.finish(dir, stopHook: onStop)
+            await PostProcessor.finish(dir)
             try Task.checkCancellation()
             notifySpeakersUpdated(dir)
         }
@@ -913,7 +904,7 @@ actor TranscriptionCoordinator {
             SessionClaim.release(dir)
             throw error
         }
-        await PostProcessor.finish(dir, stopHook: onStop)
+        await PostProcessor.finish(dir)
         try Task.checkCancellation()
     }
 
@@ -943,9 +934,9 @@ actor TranscriptionCoordinator {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
+            EventAction.notify("processing.failed", in: dir)
             // Validation or staging can fail before the inference path records an
-            // outcome. Persist it while still holding the claim so a failed first
-            // pass cannot leave the hook waiting for work that has already ended.
+            // outcome. Persist it under the claim before a sweep can observe it.
             if var current = DiarizationState.read(dir), current.isFirstAttemptUnfinished {
                 current.status = .partial
                 current.reason = "speaker pass failed: \(error)"
@@ -1219,6 +1210,8 @@ actor TranscriptionCoordinator {
                 throw error
             }
             TrackCompressor.settle(sessionDir: dir)
+            EventAction.notify("transcript.ready", in: dir)
+            EventAction.notify("speakers.ready", in: dir)
             try? FileManager.default.removeItem(at: candidateURL)
             TranscriptionScratch.remove(in: dir)
             return true
@@ -1501,7 +1494,6 @@ actor TranscriptionCoordinator {
             diarization = state
         }
         var metadata: [String: Any?] = [
-            StopHook.key: StopHook.owed,
             "transcription_input": known.tracks.isEmpty ? engine.input.metadataName
                 : (hasOrdinary ? "participant-tracks+\(engine.input.metadataName)" : "participant-tracks"),
             "echo_filter": [
@@ -1524,6 +1516,12 @@ actor TranscriptionCoordinator {
         try TranscriptVersions.commit(transcript, to: dir, sidecars: sidecars,
                                       metadata: metadata,
                                       preserveRemoteNames: !replacingTranscript && diarization == nil)
+        EventAction.notify("transcript.ready", in: dir)
+        if known.tracks.count > 0 || transcript.segments.contains(where: {
+            !["me", "them", "speaker", ""].contains($0.speaker) && !SpeakerNames.isUnknown($0.speaker)
+        }) {
+            EventAction.notify("speakers.ready", in: dir)
+        }
         log(dir, "done — \(merged.count) segments")
 
         // The audio was recorded uncompressed so it would survive a crash, and
@@ -1820,7 +1818,6 @@ actor TranscriptionCoordinator {
                            DiarizationArtifacts.timelineFile: try DiarizationArtifacts.encode(timeline)],
                 metadata: [DiarizationState.key:
                     try JSONSerialization.jsonObject(with: DiarizationArtifacts.encode(state)),
-                           StopHook.key: StopHook.owed,
                            "transcription_input": engine.input.metadataName,
                            "echo_filter": [
                                "ran": Config.transcriptEchoFilter() && !meta.isSingleSource,
@@ -1830,6 +1827,8 @@ actor TranscriptionCoordinator {
                 preserveRemoteNames: false)
             TrackCompressor.settle(sessionDir: dir)
             TranscriptionScratch.remove(in: dir)
+            EventAction.notify("transcript.ready", in: dir)
+            EventAction.notify("speakers.ready", in: dir)
             return (true, state)
         } catch {
             if error is CancellationError || Task.isCancelled {

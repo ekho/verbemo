@@ -26,7 +26,7 @@ struct ProcessingCancellationTests {
         let dir = try recordings.session("held")
         let engine = HeldEngine()
         defer { engine.finishInference.open(); engine.cleanup.open() }
-        let coordinator = TranscriptionCoordinator(engine: engine, onStop: { nil })
+        let coordinator = TranscriptionCoordinator(engine: engine)
         let task = Task { try await coordinator.transcribeNow(dir) }
         await engine.entered.pass()
         task.cancel(); engine.finishInference.open()
@@ -45,7 +45,7 @@ struct ProcessingCancellationTests {
         let a = try recordings.session("active"), b = try recordings.session("waiting")
         let operations = ProcessingOperations(), engine = HeldEngine()
         defer { engine.finishInference.open(); engine.cleanup.open() }
-        let coordinator = TranscriptionCoordinator(engine: engine, operations: operations, onStop: { nil })
+        let coordinator = TranscriptionCoordinator(engine: engine, operations: operations)
         let first = Task { try await coordinator.transcribeNow(a) }
         await engine.entered.pass()
         let second = Task { try await coordinator.transcribeNow(b) }
@@ -69,7 +69,7 @@ struct ProcessingCancellationTests {
         let a = try recordings.session("first"), b = try recordings.session("second")
         let operations = ProcessingOperations(), engine = HeldEngine()
         defer { engine.finishInference.open(); engine.cleanup.open() }
-        let coordinator = TranscriptionCoordinator(engine: engine, operations: operations, onStop: { nil })
+        let coordinator = TranscriptionCoordinator(engine: engine, operations: operations)
         await coordinator.enqueue(a)
         await engine.entered.pass()
         await coordinator.enqueue(b)
@@ -95,7 +95,7 @@ struct ProcessingCancellationTests {
         let dir = try recordings.session("stopped-recording")
         let operations = ProcessingOperations()
         let engine = FakeEngine("parakeet")
-        let coordinator = TranscriptionCoordinator(engine: engine, operations: operations, onStop: { nil })
+        let coordinator = TranscriptionCoordinator(engine: engine, operations: operations)
         await operations.cancelAllAndWait()
         await coordinator.enqueue(dir)
         await coordinator.resumePending(root: recordings.root)
@@ -113,7 +113,7 @@ struct ProcessingCancellationTests {
         let dir = try recordings.session("active")
         let operations = ProcessingOperations(), engine = HeldEngine(), swept = Flag()
         defer { engine.finishInference.open(); engine.cleanup.open() }
-        let coordinator = TranscriptionCoordinator(engine: engine, operations: operations, onStop: { nil })
+        let coordinator = TranscriptionCoordinator(engine: engine, operations: operations)
         await coordinator.enqueue(dir); await engine.entered.pass()
         let scheduler = SweepScheduler(waitForQueue: { await coordinator.waitUntilIdle() },
                                        sweep: { swept.raise() }, operations: operations)
@@ -132,7 +132,7 @@ struct ProcessingCancellationTests {
         let a = try recordings.session("first"), b = try recordings.session("second"), c = try recordings.session("third")
         let operations = ProcessingOperations(), engine = HeldEngine()
         defer { engine.finishInference.open(); engine.finishThird.open(); engine.cleanup.open() }
-        let coordinator = TranscriptionCoordinator(engine: engine, operations: operations, onStop: { nil })
+        let coordinator = TranscriptionCoordinator(engine: engine, operations: operations)
         await coordinator.enqueue(a); await engine.entered.pass()
         await coordinator.enqueue(b); await coordinator.enqueue(c)
         await operations.cancelAndWait(session: b)

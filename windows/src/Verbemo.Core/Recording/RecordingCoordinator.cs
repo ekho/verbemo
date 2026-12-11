@@ -47,6 +47,8 @@ public sealed class RecordingCoordinator(
     public RecordingState State { get; private set; } = RecordingState.Ready;
     public AutoRecordPolicy Policy => autoRecord;
 
+    public event EventHandler<string>? RecordingStarted;
+    public event EventHandler<string>? RecordingRenamed;
     public event EventHandler<RecordingState>? StateChanged;
     public event EventHandler<CompletedRecording>? RecordingCompleted;
     /// <summary>An automatic start failed; the argument is how long until the next try.</summary>
@@ -59,6 +61,7 @@ public sealed class RecordingCoordinator(
         {
             if (current is null) throw new InvalidOperationException("There is no recording in progress.");
             current = sessions.Rename(current, title);
+            RecordingRenamed?.Invoke(this, current.Directory);
             StateChanged?.Invoke(this, State);
         }
         finally { gate.Release(); }
@@ -213,6 +216,7 @@ public sealed class RecordingCoordinator(
         pausedFor = TimeSpan.Zero;
         autoRecord.RecordingStarted(now, trigger == SessionTrigger.Manual);
         Publish(new RecordingState(true, false, now, session.Directory, trigger, processFamily));
+        RecordingStarted?.Invoke(this, session.Directory);
     }
 
     private async Task StopCoreAsync(DateTimeOffset now, string reason, CancellationToken cancellationToken)

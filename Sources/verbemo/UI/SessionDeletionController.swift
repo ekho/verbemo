@@ -66,6 +66,20 @@ final class SessionDeletionController {
         guard let item = pending.removeValue(forKey: id) else { return }
         item.task.cancel()
         recycling.insert(item.dir)
+        let actions = EventAction.start("meeting.before_delete", in: item.dir)
+        if actions.group.wait(timeout: .now()) == .success {
+            finishRecycling(item)
+        } else {
+            Task {
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .utility).async { actions.wait(); continuation.resume() }
+                }
+                finishRecycling(item)
+            }
+        }
+    }
+
+    private func finishRecycling(_ item: Pending) {
         recycle(item.dir) { [weak self] error in
             SessionClaim.release(item.dir)
             self?.recycling.remove(item.dir)

@@ -71,6 +71,7 @@ public sealed class AppSettingsStore(string configPath, string homeDirectory)
         {
             return Unreadable(Reason(exception), lastGood);
         }
+        settings.EventActions ??= [];
         if (string.IsNullOrWhiteSpace(settings.RecordingsDirectory))
             settings.RecordingsDirectory = AppSettings.DefaultRecordingsDirectory(homeDirectory);
         return new(settings, problems, raw);
@@ -171,6 +172,9 @@ public sealed class AppSettingsStore(string configPath, string homeDirectory)
     private static string? Expected(SettingEntry entry, JsonNode value)
     {
         var kind = value.GetValueKind();
+        if (entry.Path == "event_action_timeout_seconds")
+            return kind == JsonValueKind.Number && value.AsValue().TryGetValue<int>(out var seconds) && seconds is >= 1 and <= 600
+                ? null : T("1 to 600 seconds", "от 1 до 600 секунд");
         if (entry.Path == "user_email" && kind == JsonValueKind.String) return null;
         return entry.Kind switch
         {
@@ -181,7 +185,12 @@ public sealed class AppSettingsStore(string configPath, string homeDirectory)
                 : T("one of ", "одно из: ") + string.Join(", ", entry.Options!),
             SettingKind.List => value is JsonArray array && array.All(item => item?.GetValueKind() == JsonValueKind.String)
                 ? null : T("a list of strings", "список строк"),
-            SettingKind.Command => value is JsonObject ? null : T("an object with executable and arguments", "объект с executable и arguments"),
+            SettingKind.EventActions => value is JsonArray actions && actions.All(item =>
+                item is JsonObject action && action["script"]?.GetValueKind() == JsonValueKind.String &&
+                action["name"]?.GetValueKind() == JsonValueKind.String && action["events"] is JsonArray events &&
+                events.All(e => e?.GetValueKind() == JsonValueKind.String) &&
+                (action["enabled"] is null || action["enabled"]!.GetValueKind() is JsonValueKind.True or JsonValueKind.False))
+                ? null : T("a list of event actions", "список действий по событиям"),
             _ => kind == JsonValueKind.String ? null : T("a string", "строку"),
         };
     }

@@ -179,6 +179,7 @@ enum SpeakerNamer {
             log("every backend failed for good — giving up on speaker names until the "
                 + "naming settings, keys or backends change")
         }
+        EventAction.notify("processing.failed", in: dir)
         Analytics.track(.speakerNamesFailed, [
             .backend: .text(lastBackend),
             .model: .text(AnalyticsCatalogue.summaryModel(
@@ -221,6 +222,7 @@ enum SpeakerNamer {
         } catch {
             if error is CancellationError || Task.isCancelled { return nil }
             // The transcript is intact either way — this only costs the names.
+            EventAction.notify("processing.failed", in: dir)
             log("couldn't write speaker names: \(error)")
             SessionState.update(dir, with: [
                 SessionState.Key.speakersStatus: "failed",

@@ -69,6 +69,7 @@ enum Summarizer {
         do {
             instruction = try request?.additionalInstruction ?? MeetingSummaryInstruction.read(in: meeting ?? dir)
         } catch {
+            EventAction.notify("processing.failed", in: meeting ?? dir)
             log("summary waits — could not read the meeting summary instruction: \(error.localizedDescription)")
             return nil
         }
@@ -100,6 +101,7 @@ enum Summarizer {
                     .model: .text(AnalyticsCatalogue.summaryModel(
                         backend: backend.name, model: backend.model)),
                 ])
+                EventAction.notify("summary.ready", in: meeting ?? dir)
                 return backend.name
             } catch {
                 if error is CancellationError || Task.isCancelled { return nil }
@@ -146,6 +148,7 @@ enum Summarizer {
             log("every backend failed for good — giving up on the summary until the "
                 + (request == nil ? "summary settings, keys or backends change" : "next explicit attempt with Create a new summary"))
         }
+        EventAction.notify("processing.failed", in: meeting ?? dir)
         Analytics.track(.summaryFailed, [
             .backend: .text(settings.backend),
             .reason: .text(lastReason.rawValue),

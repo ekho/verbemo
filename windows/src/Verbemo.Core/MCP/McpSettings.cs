@@ -20,7 +20,7 @@ public sealed class McpSettings(JsonObject raw, IReadOnlyDictionary<string, Json
         "summary.ollama_base_url", "summary.language", "summary.template", "speaker_names.enabled",
         "user_name", "user_email", "speaker_names.backend", "speaker_names.model",
         "interface_theme", "interface_language", "start_at_login", "tray_icon",
-        "taskbar_icon", "on_stop", "mcp.enabled", "mcp.port",
+        "taskbar_icon", "mcp.enabled", "mcp.port",
     ];
     private static readonly HashSet<string> Secrets = ["transcription.openai.api_key", "transcription.assemblyai.api_key", "transcription.elevenlabs.api_key", "summary.api_key", "summary.openai_api_key", "summary.openai_compatible_api_key", "mcp.token"];
     public JsonObject Project(string[]? keys = null)
@@ -28,7 +28,7 @@ public sealed class McpSettings(JsonObject raw, IReadOnlyDictionary<string, Json
         var entries = SettingsSchema.Entries.Where(x => Exported.Contains(x.Path)).ToDictionary(x => x.Path); var available = entries.Keys.Concat(Secrets).ToHashSet(); var selected = keys?.ToHashSet() ?? available; if (!selected.IsSubsetOf(available)) throw new McpFailure("invalid_params"); var items = new JsonArray();
         foreach (var key in selected.Order(StringComparer.Ordinal))
         {
-            entries.TryGetValue(key, out var entry); var saved = SettingsDocument.Get(raw, key); var configuredInFile = HasRaw(key); var fields = new JsonObject { ["key"] = key, ["needs_restart"] = entry?.NeedsRestart ?? false }; var redacted = Secrets.Contains(key) || key == "on_stop" || key.EndsWith("api_key_path", StringComparison.Ordinal);
+            entries.TryGetValue(key, out var entry); var saved = SettingsDocument.Get(raw, key); var configuredInFile = HasRaw(key); var fields = new JsonObject { ["key"] = key, ["needs_restart"] = entry?.NeedsRestart ?? false }; var redacted = Secrets.Contains(key) || key.EndsWith("api_key_path", StringComparison.Ordinal);
             if (redacted) { fields["configured"] = secretConfigured.TryGetValue(key, out var configured) ? configured : saved is not null && Text(saved) != ""; fields["redacted"] = true; }
             else if (entry is not null)
             {

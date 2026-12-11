@@ -11,7 +11,7 @@ public sealed class SettingsSchemaTests
         foreach (var (key, value) in node)
         {
             var path = prefix.Length == 0 ? key : $"{prefix}.{key}";
-            if (value is JsonObject nested && path != "on_stop")
+            if (value is JsonObject nested)
                 foreach (var leaf in Leaves(nested, path)) yield return leaf;
             else yield return path;
         }
@@ -21,7 +21,6 @@ public sealed class SettingsSchemaTests
     public void Every_setting_verbemo_reads_is_described_in_the_schema()
     {
         var settings = AppSettings.CreateDefault("C:\\Docs");
-        settings.OnStop = new CommandHook { Executable = "x" };
         settings.Transcription.Language = "ru";
         settings.Transcription.AssemblyAi.SpeechModel = "m";
         settings.Summary.Language = "ru";
@@ -42,7 +41,6 @@ public sealed class SettingsSchemaTests
     public void Every_schema_path_is_a_real_setting()
     {
         var settings = AppSettings.CreateDefault("C:\\Docs");
-        settings.OnStop = new CommandHook { Executable = "x" };
         settings.Transcription.Language = "ru";
         settings.Transcription.AssemblyAi.SpeechModel = "m";
         settings.Summary.Language = "ru";

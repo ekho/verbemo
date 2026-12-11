@@ -104,6 +104,7 @@ enum RecordingFragments {
         try SessionState.amend(dir, with: [pendingKey: try object(request), markersKey: try object(range),
             SessionState.Key.preserveAudioForRange: true, SessionState.Key.transcriptionFailed: nil,
             SessionState.Key.transcriptionAttempts: nil, SessionState.Key.transcriptionDeferred: nil])
+        EventAction.notify("meeting.updated", in: dir)
     }
 
     static func isPublished(_ request: TranscriptVersions.Request, metadata: [String: Any]?) -> Bool {
@@ -187,10 +188,15 @@ enum RecordingFragments {
         names.speakers = names.speakers.filter { labels.contains($0.key) }
         try TranscriptVersions.commit(clipped, to: dir,
             sidecars: [DiarizationArtifacts.asrFile: nil, DiarizationArtifacts.timelineFile: nil],
-            metadata: [DiarizationState.key: nil, StopHook.key: StopHook.owed,
+            metadata: [DiarizationState.key: nil,
                        "transcription_input": "transcript_segments", "echo_filter": nil],
             sourceNames: names, summary: segments.isEmpty
                 ? localised("There is no speech in the selected fragment.", "В выбранном фрагменте нет речи.") : nil)
+        EventAction.notify("transcript.ready", in: dir)
+        if segments.contains(where: { !["", "me", "them", "speaker"].contains($0.speaker) && !SpeakerNames.isUnknown($0.speaker) }) {
+            EventAction.notify("speakers.ready", in: dir)
+        }
+        if segments.isEmpty { EventAction.notify("summary.ready", in: dir) }
         return true
     }
 }

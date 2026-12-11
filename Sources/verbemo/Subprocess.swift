@@ -22,7 +22,7 @@ enum Subprocess {
     static func run(executable: String, arguments: [String], input: Data,
                     timeout: TimeInterval,
                     environment: [String: String]? = nil,
-                    currentDirectory: URL? = nil) async throws -> Output {
+                    currentDirectory: URL? = nil, absoluteDeadline: DispatchTime? = nil) async throws -> Output {
         try Task.checkCancellation()
         let cancellation = Cancellation()
         return try await withTaskCancellationHandler {
@@ -31,7 +31,7 @@ enum Subprocess {
                     do {
                         continuation.resume(returning: try runSync(
                             executable: executable, arguments: arguments, input: input,
-                            timeout: timeout, environment: environment, currentDirectory: currentDirectory,
+                            timeout: timeout, environment: environment, currentDirectory: currentDirectory, absoluteDeadline: absoluteDeadline,
                             isCancelled: { cancellation.isCancelled }))
                     } catch { continuation.resume(throwing: error) }
                 }
@@ -43,6 +43,7 @@ enum Subprocess {
                         timeout: TimeInterval,
                         environment: [String: String]? = nil,
                         currentDirectory: URL? = nil,
+                        absoluteDeadline: DispatchTime? = nil,
                         isCancelled: @Sendable () -> Bool = { false }) throws -> Output {
         if isCancelled() { throw CancellationError() }
         let scratch = FileManager.default.temporaryDirectory
@@ -85,11 +86,22 @@ enum Subprocess {
         let done = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in done.signal() }
         if isCancelled() { throw CancellationError() }
+        if let absoluteDeadline, DispatchTime.now() >= absoluteDeadline { throw URLError(.timedOut) }
         try process.run()
-        let deadline = ProcessInfo.processInfo.systemUptime + max(0, timeout)
+        let deadline = absoluteDeadline ?? (.now() + max(0, timeout))
 
         func stop() {
             guard process.isRunning else { return }
+            // Foundation gives the launched tool its own process group on macOS.
+            // Verify ownership before signalling a group, including shell children.
+            let pid = process.processIdentifier
+            if absoluteDeadline != nil && getpgid(pid) == pid {
+                kill(-pid, SIGTERM)
+                _ = done.wait(timeout: .now() + 0.25)
+                kill(-pid, SIGKILL)
+                process.waitUntilExit()
+                return
+            }
             process.terminate()
             if done.wait(timeout: .now() + 0.25) == .timedOut, process.isRunning {
                 kill(process.processIdentifier, SIGKILL)
@@ -102,7 +114,7 @@ enum Subprocess {
         }
         while done.wait(timeout: .now() + 0.02) == .timedOut {
             if isCancelled() { stop(); throw CancellationError() }
-            if ProcessInfo.processInfo.systemUptime >= deadline {
+            if DispatchTime.now() >= deadline {
                 stop()
                 throw URLError(.timedOut)
             }

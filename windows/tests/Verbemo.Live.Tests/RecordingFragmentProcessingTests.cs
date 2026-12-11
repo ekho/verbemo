@@ -24,6 +24,21 @@ public sealed class RecordingFragmentProcessingTests
         settings.Transcription.Engine = "parakeet";
         settings.Transcription.Enabled = !existingFull || cut;
         settings.KeepAudio = false;
+        // The cut-fragment case first fails, retries, then publishes a diarized version.
+        // Keep receipts outside the meeting to verify the two arguments independently.
+        if (cut)
+        {
+            var probe = Path.Combine(root, "action probe.cmd");
+            await File.WriteAllTextAsync(probe, """
+                @echo off
+                if not exist "%~2\meta.json" exit /b 1
+                echo %~2>"%~dp0%~1.tmp"
+                move /y "%~dp0%~1.tmp" "%~dp0%~1.txt" >nul
+                if "%~1"=="processing.failed" exit /b 9
+                """);
+            settings.EventActions = [new() { Name = "Probe", Script = probe, Events =
+                ["meeting.updated", "processing.failed", "transcript.ready", "speakers.ready", "summary.ready"] }];
+        }
         settings.Summary.Enabled = true;
         settings.Summary.Backend = "ollama";
         settings.SpeakerNames.Enabled = true;
@@ -104,6 +119,16 @@ public sealed class RecordingFragmentProcessingTests
                 processor.Finish(directory);
             }
             await complete.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            if (cut)
+            {
+                foreach (var code in settings.EventActions.Single().Events)
+                {
+                    var receipt = Path.Combine(root, code + ".txt");
+                    for (int i = 0; i < 100 && !File.Exists(receipt); i++) await Task.Delay(50);
+                    Assert.Equal(new[] { directory }, await File.ReadAllLinesAsync(receipt));
+                }
+                settings.EventActions = [];
+            }
             var versions = await TranscriptVersions.ReadAsync(directory);
             Assert.Equal(2, versions.Count);
             var fullSummary = Path.Combine(versions[0].Directory, "summary.md");

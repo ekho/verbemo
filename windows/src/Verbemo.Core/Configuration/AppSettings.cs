@@ -6,8 +6,7 @@ namespace Verbemo.Core.Configuration;
 /// <summary>
 /// Everything in <c>config.json</c>. Key names and meanings follow the macOS
 /// app's config reference wherever the two platforms do the same thing, so one
-/// README describes both; the Windows-only settings (the tray and taskbar icons,
-/// the hook as an executable plus arguments) are named for what they are here.
+/// README describes both; the Windows-only settings (the tray and taskbar icons) are named for what they are here.
 /// </summary>
 public sealed class AppSettings
 {
@@ -78,8 +77,11 @@ public sealed class AppSettings
     [JsonPropertyName("taskbar_icon")]
     public bool TaskbarIcon { get; set; } = true;
 
-    [JsonPropertyName("on_stop")]
-    public CommandHook? OnStop { get; set; }
+    [JsonPropertyName("event_action_timeout_seconds")]
+    public int EventActionTimeoutSeconds { get; set; } = 5;
+
+    [JsonPropertyName("event_actions")]
+    public List<EventActionSettings> EventActions { get; set; } = [];
 
     /// <summary>Everything the file held that no property above reads — kept so a save never drops it.</summary>
     [JsonExtensionData]
@@ -112,7 +114,6 @@ public sealed class AppSettings
         settings.Summary.Backend = "none";
         settings.SpeakerNames.Backend = "none";
         settings.LiveTranscription.Enabled = false;
-        settings.OnStop = null;
         return settings;
     }
 
@@ -298,13 +299,12 @@ public sealed class SpeakerNameSettings
     public string? Model { get; set; }
 }
 
-public sealed class CommandHook
+public sealed class EventActionSettings
 {
-    [JsonPropertyName("executable")]
-    public string Executable { get; set; } = string.Empty;
-
-    [JsonPropertyName("arguments")]
-    public List<string> Arguments { get; set; } = [];
+    public string Name { get; set; } = "";
+    public string Script { get; set; } = "";
+    public List<string> Events { get; set; } = [];
+    public bool Enabled { get; set; } = true;
 }
 
 public sealed class McpSettingsOptions

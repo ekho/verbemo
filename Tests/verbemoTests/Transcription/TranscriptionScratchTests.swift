@@ -97,7 +97,7 @@ struct TranscriptionScratchTests {
         PostProcessor.markForRetranscription(dir)
         let service = Self.service(saying: "what the new model heard")
         let engine = try AssemblyAIEngine(apiKey: "test-key", session: service.session)
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
 
         let transcript = try #require(PostProcessor.readTranscript(dir))
         #expect(transcript.segments.map(\.text) == ["what the new model heard"])
@@ -113,7 +113,7 @@ struct TranscriptionScratchTests {
         let service = Self.service(saying: "hello")
         let engine = try AssemblyAIEngine(apiKey: "test-key", session: service.session)
 
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
 
         #expect(PostProcessor.readTranscript(dir) != nil)
         #expect(TranscriptionScratch.items(in: dir).isEmpty)
@@ -132,7 +132,7 @@ struct TranscriptionScratchTests {
 
         await #expect(throws: Refused.self) {
             try await TranscriptionCoordinator(
-                engine: FakeEngine("parakeet", answer: { _, _ in throw Refused() }), onStop: { nil }
+                engine: FakeEngine("parakeet", answer: { _, _ in throw Refused() })
             ).transcribeNow(dir)
         }
 

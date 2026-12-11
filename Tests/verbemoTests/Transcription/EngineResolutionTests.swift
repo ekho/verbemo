@@ -100,7 +100,7 @@ struct EngineResolutionTests {
             "2026-09-28-b", state: [SessionState.Key.transcriptionEngine: "whisper"])
 
         let coordinator = TranscriptionCoordinator(
-            engines: EngineResolver(environment: .fake()), onStop: { nil })
+            engines: EngineResolver(environment: .fake()))
         await coordinator.drainPending(in: recordings.root)
 
         #expect(Self.engine(of: first) == "assemblyai")
@@ -119,8 +119,7 @@ struct EngineResolutionTests {
         })
 
         let coordinator = TranscriptionCoordinator(
-            engines: EngineResolver(environment: .fake(cloud: { _ in cloud })),
-            onStop: { nil })
+            engines: EngineResolver(environment: .fake(cloud: { _ in cloud })))
         await coordinator.drainPending(in: recordings.root)
 
         #expect(Self.engine(of: offline) == "parakeet")
@@ -155,7 +154,7 @@ struct EngineResolutionTests {
         environment.timedLocalEngine = { _, words in words ? timedEngine : plainEngine }
         let runtime = OneTurnRuntime()
         let coordinator = TranscriptionCoordinator(
-            engines: EngineResolver(environment: environment), onStop: { nil },
+            engines: EngineResolver(environment: environment),
             diarizerFactory: { _ in runtime }, modelFingerprint: { _ in "test-model" })
 
         try await coordinator.transcribeNow(dir)
@@ -189,8 +188,7 @@ struct EngineResolutionTests {
         })
 
         let coordinator = TranscriptionCoordinator(
-            engines: EngineResolver(environment: .fake(cloud: { _ in cloud }, local: { _ in local })),
-            onStop: { nil })
+            engines: EngineResolver(environment: .fake(cloud: { _ in cloud }, local: { _ in local })))
         await coordinator.drainPending(in: recordings.root)
 
         #expect(Self.engine(of: session) == nil)
@@ -210,8 +208,7 @@ struct EngineResolutionTests {
         let parakeet = FakeEngine("parakeet")
 
         let coordinator = TranscriptionCoordinator(
-            engines: EngineResolver(environment: .fake(local: { _ in parakeet })),
-            onStop: { nil })
+            engines: EngineResolver(environment: .fake(local: { _ in parakeet })))
         await coordinator.drainPending(in: recordings.root)
 
         #expect(parakeet.counts.prepared == 1)
@@ -234,8 +231,7 @@ struct EngineResolutionTests {
         let parakeet = FakeEngine("parakeet"), whisper = FakeEngine("whisper")
 
         let coordinator = TranscriptionCoordinator(
-            engines: EngineResolver(environment: .fake(local: { $0 == "whisper" ? whisper : parakeet })),
-            onStop: { nil })
+            engines: EngineResolver(environment: .fake(local: { $0 == "whisper" ? whisper : parakeet })))
         await coordinator.drainPending(in: recordings.root)
 
         #expect(parakeet.counts.released == 1)

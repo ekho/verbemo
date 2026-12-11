@@ -5,6 +5,25 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct SessionDeletionTests {
+    @Test(.freshHome) func actionReadsFolderBeforeRecycleEvenWhenItFails() async throws {
+        let dir = try SessionFixture.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("read.sh")
+        try Data("#!/bin/sh\ntest -r \"$2/transcript.json\" && echo \"$1\" > receipt\nexit 3".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        try Home.current.writeConfig(["event_actions": [["name": "Read", "script": script.path,
+            "events": ["meeting.before_delete"], "enabled": true]]])
+        var observed: String?
+        let controller = SessionDeletionController(delay: 0) { url, done in
+            observed = try? String(contentsOf: url.appendingPathComponent("receipt"), encoding: .utf8)
+            done(nil)
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            do { try controller.schedule(dir) { result in continuation.resume(with: result) } }
+            catch { continuation.resume(throwing: error) }
+        }
+        #expect(observed == "meeting.before_delete\n")
+    }
     @Test(.freshHome) func undoNeverTouchesFilesAndReleasesClaim() throws {
         let dir = try SessionFixture.make()
         defer { try? FileManager.default.removeItem(at: dir) }

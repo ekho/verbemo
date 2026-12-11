@@ -17,6 +17,7 @@ enum SettingsSchema {
         case choice([String])
         case number(unit: String)
         case text
+        case eventActions
         /// A wrapping, vertically roomy text field for prompts and templates.
         case multilineText
         /// A comma-separated list, stored as an array of strings.
@@ -370,8 +371,8 @@ enum SettingsSchema {
             Entry(["transcription", "enabled"],
                   localised("Transcribe recordings", "Расшифровывать записи"),
                   localised(
-                      "Off means record only; the on_stop hook still fires.",
-                      "Выключено — только запись; хук on_stop всё равно срабатывает."),
+                      "Off means record only.",
+                      "Выключено — только запись."),
                   .toggle, default: true, askedInSetup: true),
         ] + localModelEntries + [
             Entry(["transcript_echo_filter"],
@@ -591,13 +592,13 @@ enum SettingsSchema {
                       "The Dock icon opens it either way.",
                       "Значок в доке открывает его в любом случае."),
                   .toggle, default: true, needsRestart: true),
-            Entry(["on_stop"],
-                  localised("Run after each session", "Запускать после каждой встречи"),
-                  localised(
-                      "A shell command, given the session folder as its argument, after the transcript and summary are written.",
-                      "Команда оболочки; получает папку встречи аргументом после того, как записаны "
-                          + "расшифровка и сводка."),
-                  .text, describedAs: localised("nothing", "ничего")),
+            Entry(["event_action_timeout_seconds"], localised("Script time limit (seconds)", "Лимит времени для скриптов (с)"),
+                  localised("Scripts run in parallel. Only deletion waits. Above 20 seconds Verbemo may become unstable.",
+                            "Скрипты работают параллельно. Только удаление ждёт их завершения. При лимите свыше 20 секунд Verbemo может работать нестабильно."),
+                  .number(unit: ""), default: 5),
+            Entry(["event_actions"], localised("Event actions", "Действия по событиям"),
+                  localised("Run scripts after a meeting event.", "Запускайте скрипты при событиях встречи."),
+                  .eventActions, describedAs: localised("none", "нет")),
         ]),
     ] }
 
@@ -752,6 +753,10 @@ enum SettingsSchema {
         case (.text(let raw), .number):
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { return .clear }
+            if entry.path == Config.Key.eventActionTimeout.path {
+                guard text.allSatisfy({ $0.isASCII && $0.isNumber }), let value = Int(text), (1...600).contains(value) else { return .invalid }
+                return value == 5 ? .clear : .set(value)
+            }
             if entry.path == ["cleanup", "days"] {
                 guard let days = Int(text), RecordingCleanup.valid(days: days) else { return .invalid }
                 return .set(days)

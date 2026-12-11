@@ -83,7 +83,7 @@ struct UpdateGateTests {
         }
         try JSONSerialization.data(withJSONObject: ["files": ["mic": "mic.caf"]])
             .write(to: dir.appendingPathComponent("meta.json"))
-        let coordinator = TranscriptionCoordinator(onStop: { nil })
+        let coordinator = TranscriptionCoordinator()
         var processing = true
         var installed = false
         let gate = UpdateGate(isBusy: { processing })

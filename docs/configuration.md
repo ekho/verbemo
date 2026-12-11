@@ -81,13 +81,12 @@ only values that differ from the defaults. A compact example:
     "backend": "auto",
     "language": "ru"
   },
-  "on_stop": "my-hook"
+  "event_actions": []
 }
 ```
 
 - `recordings_dir` selects the session folder; `keep_audio` retains the compact
-  stereo archive after a successful transcript; `on_stop` is a shell command
-  run after processing. The legacy `analytics` field is ignored; product statistics are disabled.
+  stereo archive after a successful transcript. The legacy `analytics` field is ignored; product statistics are disabled.
 - `mcp.enabled` defaults to `false`; explicit local enable creates a protected
   token. Synced configuration alone never creates one. `mcp.port` defaults to
   `52763` and accepts integers from `1024` to `65535`. The server binds only
@@ -95,12 +94,13 @@ only values that differ from the defaults. A compact example:
   and unreadable configuration revoke access and active transfers. The
   `verbemo mcp [--output-dir <private-client-directory>]` stdio bridge reads
   these settings; it does not start the app. See [MCP connections](mcp.md).
-- On macOS, `on_stop` gets the session folder as its only argument and runs
-  once per transcript. It waits for diarization that starts immediately and for
-  the current naming and summary pass. If processing is disabled, fails, or is
-  deferred, the hook receives the files available at that point. Later retries
-  do not call it again. With transcription off it runs once the recording is
-  archived. A recording that could not be transcribed does not run it.
+- `event_action_timeout_seconds` sets a shared deadline for all actions triggered by one event. The default is 5 seconds. Enter a whole number from 1 to 600 or clear the field to restore the default. Above 20 seconds the application may become unstable. Expired scripts are stopped.
+- `meeting.created` runs when a recording starts or an import is published. `meeting.updated` runs on a saved manual edit, such as a title, speaker assignment, summary instruction, calendar link or fragment selection.
+- `audio.saved` announces readable audio after recording or import, including when transcription is off. `transcript.ready` announces a newly saved transcript version. `speakers.ready` announces the saved speaker labels.
+- `processing.failed` runs for failed processing attempts, including attempts deferred for retry. Cancellation and failures in event actions do not trigger this event.
+- `meeting.before_delete` runs after confirmation and the Undo period, while the meeting is still readable. Deletion continues as soon as the scripts finish or their shared deadline expires, regardless of exit status. Failures for this event go to `event-actions.log` beside the application settings, so the log survives deletion. Other script failures go to the meeting’s `transcribe.log`.
+- In **Settings → Recording → Event actions**, add an action, enter its name and script path, select one or more events, and save. Select a row to edit it. Use its switch to pause or resume it, or the trash button to delete it after confirmation. Multiple actions can subscribe to the same event.
+- On macOS, `event_actions` contains named scripts. A script subscribed to `summary.ready` receives the event code and meeting folder as two arguments after the new summary is saved. The old `on_stop` command is ignored.
 - `transcription.*` covers `enabled`, `engine`, `cloud`, `local_engine`, `model`, and `language`.
   `local_engine` is `parakeet` by default, `whisper`, or `gigaam`; Whisper
   downloads about 550 MB once. GigaAM v3 downloads about 260 MB and runs
@@ -338,11 +338,7 @@ before using this example offline.
 - `start_at_login`, `tray_icon`, and `taskbar_icon` control Windows startup and
   appearance. `recordings_dir`, `keep_audio`, `interface_language`,
   and `user_name` have the same purposes as on macOS.
-- `on_stop` is an object with `executable` and `arguments`, rather than a shell
-  command. `{session}` in an argument expands to the meeting folder. For
-  example, `{"executable":"notepad.exe","arguments":["{session}\\summary.md"]}`
-  opens the summary after processing. It runs once per session and does not
-  wait for the launched application to close.
+- `event_actions` uses the same event codes and argument order on Windows. Set the script path to an executable, a batch file, or a PowerShell script permitted by the local execution policy. The legacy `on_stop` field is ignored.
 
 ## Call integrations (macOS)
 
