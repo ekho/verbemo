@@ -24,6 +24,7 @@ enum MeetingEvent: String, CaseIterable {
 final class EventActionsControl: NSControl {
     private let list = NSStackView()
     private var displayed: [EventAction]?
+    private var displayedExample: String?
     private var sheet: NSWindow?
 
     override init(frame: NSRect) {
@@ -53,7 +54,9 @@ final class EventActionsControl: NSControl {
 
     func refresh() {
         let actions = EventAction.configured
-        guard displayed != actions else { return }
+        let example = Self.example("/path/to/script.sh")
+        guard displayed != actions || displayedExample != example else { return }
+        displayedExample = example
         displayed = actions
         for child in list.arrangedSubviews { child.removeFromSuperview() }
         let add = NSButton(title: localised("Add action", "Добавить действие"), target: self, action: #selector(openEditor(_:)))
@@ -87,7 +90,7 @@ final class EventActionsControl: NSControl {
             list.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
         }
-        let guide = NSTextField(wrappingLabelWithString: Self.example("/path/to/script.sh"))
+        let guide = NSTextField(wrappingLabelWithString: example)
         guide.isSelectable = true
         guide.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         let disclosure = NSButton(checkboxWithTitle: localised("What the script receives", "Что получает скрипт"),

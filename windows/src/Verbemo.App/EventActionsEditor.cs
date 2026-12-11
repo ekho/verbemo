@@ -36,14 +36,17 @@ internal sealed class EventActionsEditor : StackPanel
         $"\"{script}\" {T("<event code>", "<код события>")} \"{Path.Combine(settings().RecordingsDirectory, T("<record folder>", "<папка записи>"))}\"";
 
     private EventActionSettings[] displayed = [];
+    private string? displayedExample;
     private static bool SameAction(EventActionSettings a, EventActionSettings b) =>
         a.Name == b.Name && a.Script == b.Script && a.Enabled == b.Enabled && a.Events.SequenceEqual(b.Events);
 
     internal void Refresh()
     {
         var actions = settings().EventActions.ToArray();
-        if (Children.Count > 0 && actions.Length == displayed.Length && actions.Zip(displayed).All(pair => SameAction(pair.First, pair.Second))) return;
+        var example = Example(@"C:\path\to\script.cmd");
+        if (Children.Count > 0 && displayedExample == example && actions.Length == displayed.Length && actions.Zip(displayed).All(pair => SameAction(pair.First, pair.Second))) return;
         displayed = actions;
+        displayedExample = example;
         Children.Clear();
         foreach (var action in actions)
         {
@@ -62,7 +65,7 @@ internal sealed class EventActionsEditor : StackPanel
             Children.Add(row);
         }
         Children.Add(Ui.Button(T("Add action","Добавить действие"), () => Edit(null)));
-        var sample = Ui.Detail(Example(@"C:\path\to\script.cmd"));
+        var sample = Ui.Detail(example);
         sample.FontFamily = new FontFamily("Consolas");
         Children.Add(new Expander { Header = T("What the script receives", "Что получает скрипт"), Content = sample });
     }
@@ -98,6 +101,8 @@ internal sealed class EventActionsEditor : StackPanel
         dialog.Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var (nameField, name) = Ui.Field(T("Name", "Название"));
         var (pathField, path) = Ui.Field(T("Script path", "Путь к скрипту"));
+        AutomationProperties.SetName(name, T("Name", "Название"));
+        AutomationProperties.SetName(path, T("Script path", "Путь к скрипту"));
         name.Text = previous?.Name ?? "";
         path.Text = previous?.Script ?? "";
         body.Children.Add(Ui.Title(T("Name","Название")));
