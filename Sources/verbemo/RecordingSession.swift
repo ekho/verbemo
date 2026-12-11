@@ -573,6 +573,7 @@ final class RecordingSession {
             try writeFile(Self.json(meta), dir.appendingPathComponent("meta.json"))
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.manifestFile))
             result = .saved
+            EventAction.notify("audio.saved", in: dir)
         } catch {
             Self.reportMetaFailure(error, in: dir)
             writeManifest(stopped: meta)
@@ -845,6 +846,7 @@ final class RecordingSession {
                 .durationBucket: Analytics.durationBucket(
                     seconds: ended.timeIntervalSince(started ?? ended)),
             ])
+            EventAction.notify("audio.saved", in: dir)
             recovered.append(dir)
         }
 

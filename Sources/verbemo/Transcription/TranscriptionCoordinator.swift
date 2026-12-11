@@ -1209,6 +1209,7 @@ actor TranscriptionCoordinator {
                 throw error
             }
             TrackCompressor.settle(sessionDir: dir)
+            EventAction.notify("speakers.ready", in: dir)
             try? FileManager.default.removeItem(at: candidateURL)
             TranscriptionScratch.remove(in: dir)
             return true
@@ -1513,6 +1514,12 @@ actor TranscriptionCoordinator {
         try TranscriptVersions.commit(transcript, to: dir, sidecars: sidecars,
                                       metadata: metadata,
                                       preserveRemoteNames: !replacingTranscript && diarization == nil)
+        EventAction.notify("transcript.ready", in: dir)
+        if known.tracks.count > 0 || transcript.segments.contains(where: {
+            !["me", "them", "speaker", ""].contains($0.speaker) && !SpeakerNames.isUnknown($0.speaker)
+        }) {
+            EventAction.notify("speakers.ready", in: dir)
+        }
         log(dir, "done — \(merged.count) segments")
 
         // The audio was recorded uncompressed so it would survive a crash, and
@@ -1818,6 +1825,8 @@ actor TranscriptionCoordinator {
                 preserveRemoteNames: false)
             TrackCompressor.settle(sessionDir: dir)
             TranscriptionScratch.remove(in: dir)
+            EventAction.notify("transcript.ready", in: dir)
+            EventAction.notify("speakers.ready", in: dir)
             return (true, state)
         } catch {
             if error is CancellationError || Task.isCancelled {

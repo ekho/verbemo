@@ -279,6 +279,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                 }, cancellationToken).ConfigureAwait(false);
                 Directory.Move(staging, directory);
                 EventActions.Notify(settings(), "meeting.created", directory);
+                EventActions.Notify(settings(), "audio.saved", directory);
             }
             catch (Exception error)
             {
@@ -658,6 +659,8 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                 foreach (var marker in new[] { TranscriptVersions.RequestFile, "speakers.off", "summary.off" })
                     File.Delete(Path.Combine(directory, marker));
             }
+            EventActions.Notify(settings(), "transcript.ready", directory);
+            if (transcript.IsDiarized) EventActions.Notify(settings(), "speakers.ready", directory);
             File.Delete(Path.Combine(directory, "transcribe.deferred"));
             SessionsChanged?.Invoke(this, EventArgs.Empty);
             WriteLedger(directory, ReadLedger(directory) with { LastError = null });

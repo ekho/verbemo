@@ -48,6 +48,9 @@ public sealed partial class ProcessingCoordinator
         CleanArchiveTracks(directory);
         File.Delete(Path.Combine(directory, TranscriptVersions.RequestFile));
         Directory.Delete(job, recursive: true);
+        EventActions.Notify(settings(), "transcript.ready", directory);
+        var published = await ReadTranscriptAsync(directory, token).ConfigureAwait(false);
+        if (published.IsDiarized) EventActions.Notify(settings(), "speakers.ready", directory);
         EventActions.Notify(settings(), "summary.ready", directory);
         SessionsChanged?.Invoke(this, EventArgs.Empty);
         return true;

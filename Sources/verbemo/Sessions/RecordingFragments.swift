@@ -192,6 +192,8 @@ enum RecordingFragments {
                        "transcription_input": "transcript_segments", "echo_filter": nil],
             sourceNames: names, summary: segments.isEmpty
                 ? localised("There is no speech in the selected fragment.", "В выбранном фрагменте нет речи.") : nil)
+        EventAction.notify("transcript.ready", in: dir)
+        if segments.isEmpty { EventAction.notify("summary.ready", in: dir) }
         return true
     }
 }

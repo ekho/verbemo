@@ -104,7 +104,11 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         };
         coordinator.RecordingCompleted += (_, recording) =>
         {
-            if (!recording.Discarded && recording.Settled) processing.Enqueue(recording.Session.Directory);
+            if (!recording.Discarded && recording.Settled)
+            {
+                EventActions.Notify(Settings, "audio.saved", recording.Session.Directory);
+                processing.Enqueue(recording.Session.Directory);
+            }
             SessionsChanged?.Invoke(this, EventArgs.Empty);
             if (recording.Discarded)
             {
