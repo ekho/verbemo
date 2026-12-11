@@ -934,6 +934,7 @@ actor TranscriptionCoordinator {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
+            EventAction.notify("processing.failed", in: dir)
             // Validation or staging can fail before the inference path records an
             // outcome. Persist it under the claim before a sweep can observe it.
             if var current = DiarizationState.read(dir), current.isFirstAttemptUnfinished {

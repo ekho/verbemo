@@ -422,7 +422,15 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
             var names = await SpeakerFile.ReadAsync(directory, cancellationToken).ConfigureAwait(false);
             var markdown = TranscriptWriter.RenderMarkdown(await ReadTitleAsync(root, cancellationToken), document, names.Names);
             Publish(root, "summary", T("Writing the summary…", "Создаю сводку…"), true);
-            await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken, additionalInstruction, meetingDirectory: root).ConfigureAwait(false);
+            try
+            {
+                await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken, additionalInstruction, meetingDirectory: root).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                EventActions.Notify(settings(), "processing.failed", root);
+                throw;
+            }
             EventActions.Notify(settings(), "summary.ready", root);
             foreach (var marker in new[] { "summary.failed", "summary.deferred", "summary.off" }) File.Delete(Path.Combine(directory, marker));
         }
@@ -546,6 +554,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                             $"{DateTimeOffset.UtcNow:O} {exception}{Environment.NewLine}", CancellationToken.None).ConfigureAwait(false);
                     }
                     catch (Exception logging) when (logging is IOException or UnauthorizedAccessException) { }
+                    EventActions.Notify(settings(), "processing.failed", directory);
                     Publish(directory, "deferred", exception.Message, false);
                     ScheduleRetry(directory, TimeSpan.FromMinutes(10));
                 }
@@ -856,6 +865,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         {
             File.Delete(Path.Combine(directory, $"{prefix}.deferred"));
             await AtomicFiles.WriteTextAsync(Path.Combine(directory, $"{prefix}.failed"), failure.Message, cancellationToken).ConfigureAwait(false);
+            EventActions.Notify(settings(), "processing.failed", directory);
             Publish(directory, "failed", failure.Message, false);
             return true;
         }
@@ -868,6 +878,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
     {
         await AtomicFiles.WriteTextAsync(Path.Combine(directory, marker), message, cancellationToken).ConfigureAwait(false);
         WriteLedger(directory, ReadLedger(directory) with { LastError = message });
+        EventActions.Notify(settings(), "processing.failed", directory);
         Publish(directory, "deferred", message, false);
     }
 
@@ -895,6 +906,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                 // The raw tracks stay; a failed compression costs space, not the meeting.
             }
         }
+        EventActions.Notify(settings(), "processing.failed", directory);
         Publish(directory, "failed", message, false);
     }
 

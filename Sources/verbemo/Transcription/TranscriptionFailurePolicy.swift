@@ -91,6 +91,7 @@ enum TranscriptionFailurePolicy {
         func log(_ message: String) { appendSessionLog(message, to: dir) }
         let engineName = engine?.name ?? Config.transcriptionEngine()
         func report(_ outcome: Analytics.Outcome) {
+            EventAction.notify("processing.failed", in: dir)
             Analytics.track(.transcriptFailed, [
                 .engine: .text(engineName),
                 .model: .text(AnalyticsCatalogue.transcriptionModel(

@@ -74,6 +74,27 @@ struct SummaryRegenerationTests {
         }
     }
 
+    @Test func failedSummaryNotifiesOnceDespiteScriptFailure() async throws {
+        let dir = try SessionFixture.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("failed.sh")
+        try Data("#!/bin/sh\necho \"$1\" >> failures\nexit 9".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        try await run(FakeModel("claude-cli", failing: URLError(.notConnectedToInternet))) {
+            var config = Config.raw()
+            config["event_actions"] = [["name": "Alert", "script": script.path,
+                "events": ["processing.failed"], "enabled": true]]
+            try Home.current.writeConfig(config)
+            await #expect(throws: (any Error).self) { try await PostProcessor.regenerateSummary(dir) }
+            let log = dir.appendingPathComponent("transcribe.log")
+            for _ in 0..<100 {
+                if (try? String(contentsOf: log, encoding: .utf8).contains("exited with status 9")) == true { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(try String(contentsOf: dir.appendingPathComponent("failures"), encoding: .utf8) == "processing.failed\n")
+        }
+    }
+
     @Test func pendingRequestAndBusySessionNeverCallModel() async throws {
         let dir = try SessionFixture.make()
         defer { try? FileManager.default.removeItem(at: dir) }
