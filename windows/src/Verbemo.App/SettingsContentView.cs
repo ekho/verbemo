@@ -66,7 +66,7 @@ internal sealed class SettingsContentView
     {
         "mcp.enabled" or "mcp.port" => ApplicationDestination.Mcp,
         "recordings_dir" or "keep_audio" => ApplicationDestination.Storage,
-        "system_audio" => ApplicationDestination.Recording,
+        "system_audio" or "event_actions" => ApplicationDestination.Recording,
         _ when path.StartsWith("auto_record.", StringComparison.Ordinal) => ApplicationDestination.Recording,
         _ when path.StartsWith("transcription.", StringComparison.Ordinal) || path.StartsWith("live_transcription.", StringComparison.Ordinal)
             || path == "transcript_echo_filter" => ApplicationDestination.Transcription,

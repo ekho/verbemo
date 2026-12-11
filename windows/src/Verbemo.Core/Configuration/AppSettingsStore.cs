@@ -181,7 +181,12 @@ public sealed class AppSettingsStore(string configPath, string homeDirectory)
                 : T("one of ", "одно из: ") + string.Join(", ", entry.Options!),
             SettingKind.List => value is JsonArray array && array.All(item => item?.GetValueKind() == JsonValueKind.String)
                 ? null : T("a list of strings", "список строк"),
-            SettingKind.Command => value is JsonObject ? null : T("an object with executable and arguments", "объект с executable и arguments"),
+            SettingKind.EventActions => value is JsonArray actions && actions.All(item =>
+                item is JsonObject action && action["script"]?.GetValueKind() == JsonValueKind.String &&
+                action["name"]?.GetValueKind() == JsonValueKind.String && action["events"] is JsonArray events &&
+                events.All(e => e?.GetValueKind() == JsonValueKind.String) &&
+                (action["enabled"] is null || action["enabled"]!.GetValueKind() is JsonValueKind.True or JsonValueKind.False))
+                ? null : T("a list of event actions", "список действий по событиям"),
             _ => kind == JsonValueKind.String ? null : T("a string", "строку"),
         };
     }

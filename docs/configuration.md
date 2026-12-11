@@ -332,11 +332,7 @@ before using this example offline.
 - `start_at_login`, `tray_icon`, and `taskbar_icon` control Windows startup and
   appearance. `recordings_dir`, `keep_audio`, `interface_language`,
   and `user_name` have the same purposes as on macOS.
-- `on_stop` is an object with `executable` and `arguments`, rather than a shell
-  command. `{session}` in an argument expands to the meeting folder. For
-  example, `{"executable":"notepad.exe","arguments":["{session}\\summary.md"]}`
-  opens the summary after processing. It runs once per session and does not
-  wait for the launched application to close.
+- `event_actions` uses the same event codes and argument order on Windows. Set the script path to an executable, a batch file, or a PowerShell script permitted by the local execution policy. The legacy `on_stop` field is ignored.
 
 ## Call integrations (macOS)
 

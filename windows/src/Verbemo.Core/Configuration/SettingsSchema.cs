@@ -13,8 +13,7 @@ public enum SettingKind
     MultilineText,
     /// <summary>A list of strings, edited one per line.</summary>
     List,
-    /// <summary>An executable and its arguments — the Windows shape of <c>on_stop</c>.</summary>
-    Command,
+    EventActions,
 }
 
 /// <summary>One setting: where it lives in the file, what it does, and how it is edited.</summary>
@@ -136,8 +135,8 @@ public static class SettingsSchema
         [
             new("transcription.enabled",
                 T("Transcribe recordings", "Расшифровывать записи"),
-                T("Off means record only; the on_stop command still runs.",
-                  "Выключено — только запись; команда on_stop всё равно запускается."),
+                T("Off means record only.",
+                  "Выключено — только запись."),
                 SettingKind.Toggle, AskedInSetup: true),
             new("live_transcription.enabled",
                 T("Show a live transcript", "Показывать расшифровку по ходу встречи"),
@@ -286,11 +285,10 @@ public static class SettingsSchema
                 T("Show on the taskbar", "Показывать на панели задач"),
                 T("The window's taskbar button and Alt+Tab.", "Кнопка окна на панели задач и в Alt+Tab."),
                 SettingKind.Toggle, AskedInSetup: true),
-            new("on_stop",
-                T("Run after each session", "Запускать после каждой встречи"),
-                T("A program and its arguments, one per line; {session} is replaced by the session folder. Runs once, after the transcript and summary are written.",
-                  "Программа и её аргументы, по одному в строке; {session} заменяется на папку встречи. Запускается один раз, после того как записаны расшифровка и сводка."),
-                SettingKind.Command, DescribedAs: T("nothing", "ничего")),
+            new("event_actions",
+                T("Event actions", "Действия по событиям"),
+                T("Run scripts after a meeting event.", "Запускайте скрипты при событиях встречи."),
+                SettingKind.EventActions, DescribedAs: T("nothing", "ничего")),
         ]),
 
     ];

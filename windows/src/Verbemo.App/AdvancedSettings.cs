@@ -91,7 +91,7 @@ internal sealed class AdvancedSettings
         _ when entry.Path == "user_email" => Emails(entry),
         SettingKind.Toggle => Toggle(entry),
         SettingKind.Choice => Choice(entry),
-        SettingKind.Command => Command(entry),
+        SettingKind.EventActions => ActionEditor(entry),
         _ => Text(entry),
     };
 
@@ -172,35 +172,30 @@ internal sealed class AdvancedSettings
         return view;
     }
 
-    /// <summary>The Windows shape of <c>on_stop</c>: a program, and its arguments one per line.</summary>
-    private FrameworkElement Command(SettingEntry entry)
+    private FrameworkElement ActionEditor(SettingEntry entry)
     {
-        var (programView, program) = Ui.Field(T("program, e.g. C:\\Tools\\sync.exe", "программа, например C:\\Tools\\sync.exe"));
-        var (argumentsView, arguments) = Ui.Field(T("arguments, one per line — {session} is the folder", "аргументы по строке — {session} это папка"), multiline: true);
-        arguments.MinHeight = 70;
-        argumentsView.Margin = new Thickness(0, 6, 0, 0);
-        var stack = new StackPanel { MaxWidth = 420 };
-        stack.Children.Add(programView);
-        stack.Children.Add(argumentsView);
+        var stack = new StackPanel();
+        var (nameField, name) = Ui.Field(T("Name", "Название"));
+        var (pathField, path) = Ui.Field(T("Script path", "Путь к скрипту"));
+        stack.Children.Add(nameField);
+        stack.Children.Add(pathField);
+        var selected = new CheckBox { Content = T("Summary ready", "Сводка готова") + " · summary.ready", IsChecked = true };
+        stack.Children.Add(selected);
+        stack.Children.Add(Ui.Button(T("Save", "Сохранить"), () =>
+        {
+            if (string.IsNullOrWhiteSpace(name.Text) || string.IsNullOrWhiteSpace(path.Text) || selected.IsChecked != true) return;
+            var actions = runtime.Settings.EventActions.ToList();
+            var action = new EventActionSettings { Name = name.Text.Trim(), Script = path.Text.Trim(), Events = ["summary.ready"] };
+            if (actions.Count == 0) actions.Add(action); else actions[0] = action;
+            Commit(entry, JsonSerializer.SerializeToNode(actions, AppSettings.JsonOptions));
+        }));
         refreshers.Add(() =>
         {
             if (stack.IsKeyboardFocusWithin) return;
-            var hook = runtime.Settings.OnStop;
-            program.Text = hook?.Executable ?? "";
-            arguments.Text = string.Join(Environment.NewLine, hook?.Arguments ?? []);
+            var first = runtime.Settings.EventActions.FirstOrDefault();
+            name.Text = first?.Name ?? "";
+            path.Text = first?.Script ?? "";
         });
-        stack.LostKeyboardFocus += (_, args) =>
-        {
-            if (refreshing || stack.IsKeyboardFocusWithin) return;
-            var executable = program.Text.Trim();
-            var value = executable.Length == 0 ? null : JsonSerializer.SerializeToNode(new CommandHook
-            {
-                Executable = executable,
-                Arguments = arguments.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(),
-            }, AppSettings.JsonOptions);
-            if (JsonNode.DeepEquals(value, runtime.GetValue(entry.Path))) return;
-            Commit(entry, value);
-        };
         return stack;
     }
 

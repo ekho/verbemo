@@ -48,6 +48,7 @@ public sealed partial class ProcessingCoordinator
         CleanArchiveTracks(directory);
         File.Delete(Path.Combine(directory, TranscriptVersions.RequestFile));
         Directory.Delete(job, recursive: true);
+        EventActions.Notify(settings(), "summary.ready", directory);
         SessionsChanged?.Invoke(this, EventArgs.Empty);
         return true;
     }

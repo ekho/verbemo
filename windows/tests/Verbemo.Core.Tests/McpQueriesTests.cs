@@ -137,7 +137,7 @@ public sealed class McpQueriesTests
     public void Settings_hide_secrets_commands_unknown_fields_and_url_credentials()
     {
         using var f = new Fixture(); var raw = JsonNode.Parse("{\"on_stop\":{\"executable\":\"secret\"},\"unknown\":\"secret\",\"interface_language\":\"ru\",\"summary\":{\"openai_base_url\":\"https://user:secret@example.com/api?token=secret#secret\"}}")!.AsObject(); var settings = new McpSettings(raw, new Dictionary<string,JsonNode?>(), new Dictionary<string,JsonNode?> { ["interface_language"] = JsonValue.Create("en") }, new Dictionary<string,bool> { ["mcp.token"] = true }, f.Root);
-        var result = settings.Project(["on_stop","summary.openai_base_url","interface_language","mcp.token"]); Assert.DoesNotContain("secret", result.ToJsonString()); Assert.DoesNotContain("user:", result.ToJsonString()); Assert.True(result["items"]!.AsArray().Single(x => x!["key"]!.GetValue<string>() == "interface_language")!["pending_apply"]!.GetValue<bool>()); Assert.Equal("invalid_params", Assert.Throws<McpFailure>(() => settings.Project(["unknown"])).Code);
+        var result = settings.Project(["summary.openai_base_url","interface_language","mcp.token"]); Assert.DoesNotContain("secret", result.ToJsonString()); Assert.DoesNotContain("user:", result.ToJsonString()); Assert.True(result["items"]!.AsArray().Single(x => x!["key"]!.GetValue<string>() == "interface_language")!["pending_apply"]!.GetValue<bool>()); Assert.Equal("invalid_params", Assert.Throws<McpFailure>(() => settings.Project(["unknown"])).Code);
         Assert.Equal(3, settings.Project(["start_at_login", "tray_icon", "taskbar_icon"])["items"]!.AsArray().Count);
     }
 

@@ -145,6 +145,24 @@ public sealed class SummaryRegenerationTests
         Assert.Equal("New summary" + Environment.NewLine, File.ReadAllText(Path.Combine(archive, "summary.md")));
     }
 
+    [Fact]
+    public async Task Configured_action_reads_the_saved_summary()
+    {
+        await using var fixture = await Fixture.Create();
+        var script = Path.Combine(fixture.Directory, "export summary.cmd");
+        await File.WriteAllTextAsync(script, """
+            @echo off
+            if not "%~3"=="" exit /b 1
+            (echo %~1& type "%~2\summary.md") > "%~2\receipt.tmp"
+            move /y "%~2\receipt.tmp" "%~2\receipt" >nul
+            """);
+        fixture.Settings.EventActions = [new() { Name = "Export", Script = script, Events = ["summary.ready"] }];
+        await fixture.Processor.RegenerateSummaryAsync(fixture.Directory);
+        var receipt = Path.Combine(fixture.Directory, "receipt");
+        for (var i = 0; i < 100 && !File.Exists(receipt); i++) await Task.Delay(50);
+        Assert.Equal("summary.ready" + Environment.NewLine + "New summary" + Environment.NewLine, await File.ReadAllTextAsync(receipt));
+    }
+
     internal sealed class Fixture : IAsyncDisposable
     {
         public required string Directory { get; init; }
