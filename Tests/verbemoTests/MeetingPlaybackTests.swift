@@ -49,6 +49,11 @@ struct MeetingPlaybackTests {
             try activate(toggle)
         }
         try #require(toggle.isEnabled)
+        let instructions = player.summaryInstructionSection
+        let disclosure = try #require(instructions.allDescendants.first { $0.identifier?.rawValue == "playback.instruction.toggle" } as? NSButton)
+        try activate(disclosure)
+        instructions.instruction.field.stringValue = "Пропусти обсуждение ужина."
+        instructions.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: instructions.instruction.field))
         try openEditor()
         let editor = player.rangeEditor
         try #require(!editor.isHidden)
@@ -61,12 +66,12 @@ struct MeetingPlaybackTests {
         #expect(MeetingRangeEditor.milliseconds(editor.start.stringValue) == 2_000)
         #expect(MeetingRangeEditor.milliseconds(editor.end.stringValue) == 4_000)
         try activate(button("playback.range.start.previous"))
-        #expect(MeetingRangeEditor.milliseconds(editor.start.stringValue) == 500)
+        #expect(editor.validatedBounds?.startMs == 500)
         editor.end.stringValue = "0:00,1"
-        editor.controlTextDidChange(.init(name: .init("test")))
+        editor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: editor.end))
         #expect(!editor.apply.isEnabled)
-        editor.end.stringValue = "0:01,3"
-        editor.controlTextDidChange(.init(name: .init("test")))
+        editor.end.stringValue = "0:01"
+        editor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: editor.end))
         #expect(editor.apply.isEnabled)
         #expect(editor.feedback.stringValue.contains("повторная расшифровка"))
         try activate(editor.apply)
@@ -75,19 +80,17 @@ struct MeetingPlaybackTests {
         app.panel.endSheet(confirmation, returnCode: .alertSecondButtonReturn)
         for _ in 0..<150 where !editor.apply.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
         #expect(queued.isEmpty)
-        #expect(MeetingRangeEditor.milliseconds(editor.end.stringValue) == 1_300)
+        #expect(MeetingRangeEditor.milliseconds(editor.end.stringValue) == 1_000)
         try activate(button("playback.range.end.next"))
-        #expect(MeetingRangeEditor.milliseconds(editor.end.stringValue) == 1_500)
-        try activate(button("playback.range.instruction.toggle"))
-        editor.instruction.field.stringValue = "Пропусти обсуждение ужина."
+        #expect(editor.validatedBounds?.endMs == 1_500)
         #expect(editor.apply.isEnabled)
         #expect(editor.feedback.isHidden)
-        #expect(!editor.instruction.isHidden)
+        #expect(!instructions.instruction.isHidden)
         #expect(queued.isEmpty)
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             app.panel.appearance = NSAppearance(named: appearance)
             app.panel.contentView?.layoutSubtreeIfNeeded()
-            for control: NSView in [editor.start, editor.end, editor.apply, editor.instruction.field] {
+            for control: NSView in [editor.start, editor.end, editor.apply] {
                 let rect = control.convert(control.bounds, to: player)
                 #expect(rect.width > 0 && rect.minX >= 0 && rect.maxX <= player.bounds.width + 1)
             }
@@ -132,8 +135,9 @@ struct MeetingPlaybackTests {
         try #require(scissors.sendAction(scissors.action, to: scissors.target))
         let editor = player.rangeEditor
         editor.start.stringValue = "0:01"
+        editor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: editor.start))
         editor.end.stringValue = "0:03"
-        editor.controlTextDidChange(.init(name: .init("test")))
+        editor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: editor.end))
         try #require(editor.apply.isEnabled)
         try #require(editor.apply.sendAction(editor.apply.action, to: editor.apply.target))
         for _ in 0..<150 where app.panel.attachedSheet == nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -150,17 +154,10 @@ struct MeetingPlaybackTests {
         #expect(try RecordingFragments.markers(in: dir) == RecordingRange(startMs: 1_000, endMs: 3_000))
     }
 
-    @Test(.speaking(.english)) func rangeDisclosesPossibleCloudRouteForAutomaticAndIntelTranscription() {
-        #expect(MeetingLibraryController.rangeAudioDestination(engine: "auto", cloud: "assemblyai", supportsLocalModels: true)
-            .contains("on this Mac or via AssemblyAI in the cloud"))
-        #expect(MeetingLibraryController.rangeAudioDestination(engine: "whisper", cloud: "openai", supportsLocalModels: false)
-            .contains("OpenAI in the cloud"))
-    }
-
     @Test func rangeTimeAcceptsLongMeetingsAndRejectsMalformedValues() {
-        #expect(MeetingRangeEditor.milliseconds("1:02:30,75") == 3_750_750)
-        #expect(MeetingRangeEditor.time(3_750_750) == "1:02:30.750")
-        for value in ["", ":12", "1:60", "-1", "1.2.3", "1:02:03:04", String(repeating: "9", count: 40)] {
+        #expect(MeetingRangeEditor.milliseconds("1:02:30") == 3_750_000)
+        #expect(MeetingRangeEditor.time(3_750_750) == "1:02:30")
+        for value in ["", "0:01,3", "2.5", ":12", "1:60", "-1", "1.2.3", "1:02:03:04", String(repeating: "9", count: 40)] {
             #expect(MeetingRangeEditor.milliseconds(value) == nil)
         }
     }

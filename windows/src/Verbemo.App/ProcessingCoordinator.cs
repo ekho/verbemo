@@ -366,6 +366,8 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                 throw new InvalidOperationException(T(
                     "This session's audio was not kept, so there is nothing to transcribe again.",
                     "Звук этой записи не сохранён, расшифровывать заново нечего."));
+            if (summaryInstruction is not null)
+                await MeetingSummaryInstruction.WriteAsync(directory, summaryInstruction, cancellationToken).ConfigureAwait(false);
             if (!fragment) ProviderCache.Clear(directory);
             foreach (var file in new[] { "transcribe.failed", "transcribe.deferred", "transcribe.off",
                          "speakers.failed", "speakers.deferred", "summary.failed", "summary.deferred" })
@@ -420,7 +422,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
             var names = await SpeakerFile.ReadAsync(directory, cancellationToken).ConfigureAwait(false);
             var markdown = TranscriptWriter.RenderMarkdown(await ReadTitleAsync(root, cancellationToken), document, names.Names);
             Publish(root, "summary", T("Writing the summary…", "Создаю сводку…"), true);
-            await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken, additionalInstruction).ConfigureAwait(false);
+            await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken, additionalInstruction, meetingDirectory: root).ConfigureAwait(false);
             foreach (var marker in new[] { "summary.failed", "summary.deferred", "summary.off" }) File.Delete(Path.Combine(directory, marker));
         }
         finally
@@ -807,8 +809,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         try
         {
             var markdown = await File.ReadAllTextAsync(Path.Combine(directory, "transcript.md"), cancellationToken).ConfigureAwait(false);
-            var instruction = TranscriptionRequest.ReadApplied(directory)?.SummaryInstruction;
-            var answer = await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken, instruction).ConfigureAwait(false);
+            var answer = await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken).ConfigureAwait(false);
             File.Delete(Path.Combine(directory, "summary.deferred"));
             _ = analytics.RecordAsync("summary_finished", new Dictionary<string, object?>
             {

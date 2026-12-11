@@ -140,6 +140,11 @@ final class StudioSearchField: NSSearchField {
 
 @MainActor
 final class StudioTextField: NSTextField {
+    var centersSingleLineText: Bool {
+        get { (cell as? Cell)?.centersSingleLineText ?? false }
+        set { (cell as? Cell)?.centersSingleLineText = newValue }
+    }
+
     override convenience init(frame frameRect: NSRect) {
         self.init(frame: frameRect, height: StudioStyle.inputHeight, themedEditing: false)
     }
@@ -159,6 +164,15 @@ final class StudioTextField: NSTextField {
     }
     private final class Cell: NSTextFieldCell {
         private var themedEditor: NSTextView?
+
+        var centersSingleLineText = false
+
+        override func drawingRect(forBounds rect: NSRect) -> NSRect {
+            let drawing = super.drawingRect(forBounds: rect)
+            guard centersSingleLineText else { return drawing }
+            let height = min(drawing.height, cellSize.height)
+            return NSRect(x: drawing.minX, y: drawing.midY - height / 2, width: drawing.width, height: height)
+        }
 
         // The window normally shares one editor between controls. Keep the
         // Studio selection and insertion colors local to this field.

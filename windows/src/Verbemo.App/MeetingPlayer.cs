@@ -135,7 +135,6 @@ internal sealed class MeetingPlayer : Border, IDisposable
         RangeEditor.SetDuration(null);
         RangeEditor.Accept(RecordingRange.Full);
         RangeEditor.SetSegments([]);
-        RangeEditor.SetInstruction(null);
         if (value is null) return;
         try
         {
@@ -191,7 +190,6 @@ internal sealed class MeetingPlayer : Border, IDisposable
         var source = (version?.Directory ?? directory, version?.CreatedAt, version is { State: not ProcessingStep.Done }, version?.Request);
         if (rangeSource == source) return;
         rangeSource = source;
-        RangeEditor.SetInstruction(version?.Request?.SummaryInstruction);
         _ = LoadSegmentsAsync(directory, ++sourceGeneration, loading.Token);
     }
 

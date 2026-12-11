@@ -6,7 +6,7 @@ struct SummaryRequest: Sendable {
     let settings: Config.SummarySettings
     let backends: [LLMBackend]
     let fingerprint: String?
-    let additionalInstruction: String
+    let additionalInstruction: String?
 
     static func capture(backend: String? = nil) throws -> SummaryRequest {
         if let reason = Config.unreadableReason { throw PostProcessor.Refusal.configUnreadable(reason) }
@@ -24,7 +24,7 @@ struct SummaryRequest: Sendable {
         return SummaryRequest(settings: settings, backends: backends,
             fingerprint: MeetingEgress.fingerprint(for: .summary,
                 route: .init(preference: settings.backend, anthropicModel: settings.configuredModel),
-                summary: settings, backends: backends, config: config), additionalInstruction: "")
+                summary: settings, backends: backends, config: config), additionalInstruction: nil)
     }
 
     func withInstruction(_ text: String) -> Self {
@@ -63,8 +63,8 @@ struct SummaryRequest: Sendable {
     var disclosure: String {
         let destinations = backends.map { Self.destination($0.name, settings: settings) }.joined(separator: " → ")
         return localised("Transcript destination: ", "Куда отправится текст: ") + destinations
-            + localised(". Only for this summary; global settings stay unchanged.",
-                        ". Только для этой сводки; общие настройки не меняются.")
+            + localised(". This provider choice applies to this summary only.",
+                        ". Выбор сервиса действует только для этой сводки.")
     }
 
     static func destination(_ backend: String, settings: Config.SummarySettings) -> String {

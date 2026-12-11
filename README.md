@@ -78,6 +78,11 @@ the waveform or enter the start and end times. The arrows beside **Start** step
 through utterance starts. The arrows beside **End** step through utterance ends
 and the end of the recording. Play listens to the selected interval. Verbemo
 remembers the applied markers when you reopen the meeting or switch versions.
+The time fields show whole seconds. Stepping to an utterance keeps its exact
+audio position.
+
+Use **Summary instructions** in the meeting view to save guidance for future
+summaries of that meeting, including fragments. Clear the field to remove it.
 
 **Apply** creates a transcript version and a summary for the fragment, keeping
 timestamps on the original timeline. Whole utterances come from the full

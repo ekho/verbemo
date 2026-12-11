@@ -39,7 +39,7 @@ enum TranscriptVersions {
             self.diarization = diarization
             self.range = range
             let instruction = summaryInstruction?.trimmingCharacters(in: .whitespacesAndNewlines)
-            self.summaryInstruction = instruction?.isEmpty == false ? instruction : nil
+            self.summaryInstruction = instruction?.isEmpty == true && fragmentID == nil ? nil : instruction
         }
 
         static func capture(engine: String, range: RecordingRange? = nil, summaryInstruction: String? = nil) -> Self {

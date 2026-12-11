@@ -3,7 +3,7 @@ import Testing
 @testable import verbemo
 
 struct SummaryRequestTests {
-    @Test func automaticRetryUsesInstructionFromCommittedRangeAndExplicitBlankOverridesIt() async throws {
+    @Test func automaticRetryAndExplicitProviderUseInstructionFromCommittedRange() async throws {
         let instruction = "Omit the budget discussion."
         let model = FakeModel("codex-cli") { call, _, _ in
             if call == 0 { throw URLError(.notConnectedToInternet) }
@@ -30,11 +30,11 @@ struct SummaryRequestTests {
 
             try await PostProcessor.regenerateSummary(dir, request: SummaryRequest.capture(backend: "codex-cli"))
             #expect(model.prompts.count == 3)
-            #expect(model.prompts.last?.contains(instruction) == false)
+            #expect(model.prompts.last?.contains(instruction) == true)
         }
     }
 
-    @Test func instructionReachesEveryChunkAndMergeForOnlyOneGeneration() async throws {
+    @Test func savedInstructionReachesEveryChunkAndMergeUntilCleared() async throws {
         let model = FakeModel("codex-cli", answer: "Notes")
         model.promptLimit = 35
         let home = Home.withModels([model])
@@ -47,11 +47,61 @@ struct SummaryRequestTests {
             #expect(prompts.count > 2)
             #expect(prompts.allSatisfy { $0.hasSuffix("User instructions for this summary:\nSkip the warm-up.") })
             #expect(prompts.last?.contains("Combine them into one note.") == true)
+            #expect(try MeetingSummaryInstruction.read(in: dir) == "Skip the warm-up.")
             try await PostProcessor.regenerateSummary(dir, request: route.withInstruction("  \n"))
             let blank = Array(model.prompts.dropFirst(prompts.count))
+            #expect(try MeetingSummaryInstruction.read(in: dir) == "")
             #expect(blank.count == prompts.count)
             #expect(blank.allSatisfy { !$0.contains("User instructions for this summary:") && !$0.contains("Skip the warm-up.") })
         }
+    }
+
+    @Test func historicalSummaryUsesTheMeetingInstructionAndExplicitClearOutlivesLegacyMetadata() async throws {
+        let first = try SessionFixture.make()
+        let other = try SessionFixture.make()
+        defer { for url in [first, other] { try? FileManager.default.removeItem(at: url) } }
+        let legacy = "Historical focus."
+        let preference = "List outstanding tasks."
+        let model = FakeModel("ollama") { call, _, prompt in
+            #expect(prompt.contains(preference) == (call <= 1))
+            #expect(!prompt.contains(legacy))
+            return "Version notes."
+        }
+        let models = Home.withModels([model])
+        defer { try? FileManager.default.removeItem(at: models.url) }
+        try models.writeConfig(["summary": ["enabled": true, "backend": "ollama"], "speaker_names": ["enabled": false]])
+        try await Home.$scoped.withValue(models) {
+            let legacyRequest = TranscriptVersions.Request(engine: "whisper", diarization: nil, summaryInstruction: legacy)
+            try SessionState.amend(first, with: [TranscriptVersions.requestKey:
+                try JSONSerialization.jsonObject(with: JSONEncoder().encode(legacyRequest))])
+            try TranscriptVersions.Request(engine: "whisper", diarization: nil).write(to: first)
+            try TranscriptVersions.commit(.init(engine: "whisper", model: "test", created_at: "2026-03-01T10:00:00Z",
+                segments: [SessionFixture.meeting[0]]), to: first)
+            let history = try #require(TranscriptVersions.read(first).first { !$0.isCurrent })
+            #expect(try MeetingSummaryInstruction.read(in: first) == legacy)
+            let provider = try SummaryRequest.capture(backend: "ollama")
+            try await PostProcessor.regenerateSummary(history.dir, request: provider.withInstruction(preference))
+            #expect(try MeetingSummaryInstruction.read(in: first) == preference)
+            #expect(!FileManager.default.fileExists(atPath: history.dir.appendingPathComponent(MeetingSummaryInstruction.filename).path))
+            try await PostProcessor.regenerateSummary(first, request: provider)
+            try await PostProcessor.regenerateSummary(history.dir, request: provider.withInstruction("  "))
+            try await PostProcessor.regenerateSummary(first, request: provider)
+            #expect(try Data(contentsOf: first.appendingPathComponent(MeetingSummaryInstruction.filename)).isEmpty)
+            #expect(try MeetingSummaryInstruction.read(in: first).isEmpty)
+            #expect(try MeetingSummaryInstruction.read(in: other).isEmpty)
+            #expect(model.callCount == 4)
+        }
+    }
+
+    @Test func blankFragmentInstructionClearsTheMeetingPreferenceDuringAdmission() throws {
+        let dir = try SessionFixture.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try MeetingSummaryInstruction.save("Saved preference", in: dir)
+        let range = RecordingRange(startMs: 3000, endMs: 5000)
+        let request = RecordingFragments.request(engine: "whisper", diarization: nil, range: range,
+            summaryInstruction: "  ", plan: .reuseSegments)
+        #expect(PostProcessor.markForRetranscription(dir, request: request))
+        #expect(try MeetingSummaryInstruction.read(in: dir).isEmpty)
     }
 
     @Test func selectedProviderIsFrozenAndDoesNotChangeOtherMeetings() async throws {

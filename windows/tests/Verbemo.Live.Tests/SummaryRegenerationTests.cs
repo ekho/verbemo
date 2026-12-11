@@ -10,7 +10,7 @@ public sealed class SummaryRegenerationTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Instruction_applies_to_this_generation_including_chunks_and_merge(bool longMeeting)
+    public async Task Meeting_instruction_survives_regeneration_including_chunks_and_merge(bool longMeeting)
     {
         await using var fixture = await Fixture.Create();
         if (longMeeting)
@@ -24,9 +24,40 @@ public sealed class SummaryRegenerationTests
         Assert.All(prompts, text => Assert.EndsWith("User instructions for this summary:\nSkip the warm-up.", text));
 
         fixture.Prompts.Clear();
+        await fixture.Processor.RegenerateSummaryAsync(fixture.Directory);
+        Assert.Equal(prompts.Length, fixture.Prompts.Count);
+        Assert.All(fixture.Prompts, text => Assert.EndsWith("User instructions for this summary:\nSkip the warm-up.", text));
+
+        fixture.Prompts.Clear();
         await fixture.Processor.RegenerateSummaryAsync(fixture.Directory, additionalInstruction: "   ");
         Assert.Equal(prompts.Length, fixture.Prompts.Count);
         Assert.All(fixture.Prompts, text => Assert.DoesNotContain("User instructions for this summary:", text));
+    }
+
+    [Fact]
+    public async Task Legacy_pending_current_and_archived_instructions_yield_to_an_explicit_clear()
+    {
+        await using var fixture = await Fixture.Create();
+        var directory = fixture.Directory;
+        var document = new TranscriptDocument("whisper", "tiny", DateTimeOffset.UtcNow.AddMinutes(-2),
+            [new(0, 1000, "Words", "A")]);
+        await TranscriptWriter.WriteAsync(directory, "Test", document with { Request = new("whisper", null, "Oldest") });
+        await TranscriptVersions.ArchiveCurrentAsync(directory);
+        await TranscriptWriter.WriteAsync(directory, "Test", document with
+            { CreatedAt = document.CreatedAt.AddMinutes(1), Request = new("whisper", null, "Archived") });
+        await TranscriptVersions.ArchiveCurrentAsync(directory);
+        await TranscriptWriter.WriteAsync(directory, "Test", document);
+        Assert.Equal("Archived", MeetingSummaryInstruction.Read(directory));
+        await TranscriptWriter.WriteAsync(directory, "Test", document with { Request = new("whisper", null, "Current") });
+        Assert.Equal("Current", MeetingSummaryInstruction.Read(directory));
+        await AtomicFiles.WriteJsonAsync(Path.Combine(directory, TranscriptVersions.RequestFile), new TranscriptionRequest("whisper", null, "Pending"), default);
+        Assert.Equal("Pending", MeetingSummaryInstruction.Read(directory));
+        await MeetingSummaryInstruction.WriteAsync(directory, "  ");
+        Assert.Equal("", MeetingSummaryInstruction.Read(directory));
+        File.Delete(Path.Combine(directory, TranscriptVersions.RequestFile));
+        Assert.Equal("", MeetingSummaryInstruction.Read(directory));
+        await fixture.Processor.RegenerateSummaryAsync(directory);
+        Assert.DoesNotContain("User instructions for this summary:", Assert.Single(fixture.Prompts));
     }
 
     [Theory]
@@ -102,11 +133,14 @@ public sealed class SummaryRegenerationTests
         await TranscriptVersions.ArchiveCurrentAsync(fixture.Directory);
         var archive = System.IO.Directory.GetDirectories(Path.Combine(fixture.Directory, "transcripts")).Single();
         fixture.Wait = true;
+        await MeetingSummaryInstruction.WriteAsync(fixture.Directory, "Show all decisions");
         var task = fixture.Processor.RegenerateSummaryAsync(archive);
         await fixture.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Processor.RegenerateSummaryAsync(fixture.Directory));
         fixture.Release.TrySetResult();
         await task;
+        Assert.Contains("Show all decisions", Assert.Single(fixture.Prompts));
+        Assert.False(File.Exists(Path.Combine(archive, MeetingSummaryInstruction.FileName)));
         Assert.Equal("Old summary", File.ReadAllText(Path.Combine(fixture.Directory, "summary.md")));
         Assert.Equal("New summary" + Environment.NewLine, File.ReadAllText(Path.Combine(archive, "summary.md")));
     }

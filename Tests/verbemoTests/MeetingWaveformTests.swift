@@ -23,10 +23,12 @@ struct MeetingWaveformTests {
         editor.populate(range: nil, durationMs: 2000)
         #expect(!(try button(editor, "playback.range.start.previous")).isEnabled)
         try click(button(editor, "playback.range.start.next"))
-        #expect(editor.start.stringValue == "00:00.200")
+        #expect(editor.start.stringValue == "00:00")
+        #expect(editor.validatedBounds?.startMs == 200)
         #expect(editor.feedback.isHidden)
         try click(button(editor, "playback.range.start.next"))
-        #expect(editor.start.stringValue == "00:00.500")
+        #expect(editor.start.stringValue == "00:00")
+        #expect(editor.validatedBounds?.startMs == 500)
         #expect(editor.feedback.stringValue.contains("Начало фрагмента внутри реплики"))
         try click(button(editor, "playback.range.end.previous"))
         try click(button(editor, "playback.range.end.previous"))
@@ -39,9 +41,49 @@ struct MeetingWaveformTests {
         #expect(editor.start.stringValue == "00:00")
         #expect(editor.end.stringValue == "00:02")
         var submitted: RecordingRange?
-        editor.onApply = { submitted = $0; _ = $1 }
+        editor.onApply = { submitted = $0 }
         try click(editor.apply)
         #expect(submitted == RecordingRange(startMs: 0, endMs: 2000))
+    }
+
+    @Test func wholeSecondEditingOnlyChangesTheEditedEdge() throws {
+        let editor = MeetingRangeEditor()
+        editor.populate(range: .init(startMs: 3_600_490, endMs: 3_600_890), durationMs: 4_000_010)
+        #expect(editor.start.stringValue == "1:00:00")
+        #expect(editor.end.stringValue == "1:00:00")
+        #expect(editor.apply.isEnabled)
+        editor.end.stringValue = "1:00:02"
+        editor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: editor.end))
+        #expect(editor.validatedBounds == .init(startMs: 3_600_490, endMs: 3_602_000))
+        editor.start.stringValue = "1:00:00.4"
+        editor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: editor.start))
+        #expect(!editor.apply.isEnabled)
+        editor.start.stringValue = "1:00:00"
+        editor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: editor.start))
+        #expect(editor.validatedBounds == .init(startMs: 3_600_000, endMs: 3_602_000))
+        #expect(editor.start.alignment == .right && editor.end.alignment == .right)
+    }
+
+    @Test func meetingInstructionsAreAvailableWithoutAudioAndIndependentOfTrim() throws {
+        let view = MeetingPlaybackView()
+        view.setMeeting(nil)
+        var changes: [String] = []
+        view.onSummaryInstructionChange = { changes.append($0) }
+        view.configureSummaryInstruction("First", meetingID: "one", enabled: true)
+        let section = view.summaryInstructionSection
+        #expect(!section.isHidden && !section.instruction.isHidden)
+        section.instruction.field.stringValue = "Updated"
+        section.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: section.instruction.field))
+        #expect(changes == ["Updated"])
+        view.closeRangeEditor()
+        #expect(view.summaryInstruction == "Updated")
+        view.configureSummaryInstruction(nil, meetingID: "two", enabled: true)
+        #expect(view.summaryInstruction == nil && section.instruction.isHidden)
+        try click(button(section, "playback.instruction.toggle"))
+        #expect(!section.instruction.isHidden)
+        view.configureSummaryInstruction("Updated", meetingID: "one", enabled: true)
+        #expect(view.summaryInstruction == "Updated")
+        #expect(changes == ["Updated"])
     }
 
     @Test(.speaking(.russian)) func untimedSpeechWarnsForFullAndPartialRecording() {
@@ -84,7 +126,7 @@ struct MeetingWaveformTests {
                 #expect(abs(value.midY - end.midY) < 15)
             }
         }
-        #expect(editor.start.stringValue == "00:01.250")
+        #expect(editor.start.stringValue == "00:01")
     }
 
     @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
@@ -100,7 +142,15 @@ struct MeetingWaveformTests {
             editor.widthAnchor.constraint(equalTo: root.widthAnchor), editor.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             editor.topAnchor.constraint(equalTo: root.topAnchor),
         ])
-        editor.instruction.field.stringValue = "Notes"
+        let instructions = MeetingSummaryInstructionSection()
+        instructions.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(instructions)
+        NSLayoutConstraint.activate([
+            instructions.widthAnchor.constraint(equalTo: editor.widthAnchor),
+            instructions.leadingAnchor.constraint(equalTo: editor.leadingAnchor),
+            instructions.topAnchor.constraint(equalTo: editor.bottomAnchor),
+        ])
+        instructions.configure("Notes", meetingID: "A", enabled: true)
         editor.populate(range: nil, durationMs: 2000)
         root.layoutSubtreeIfNeeded()
 
@@ -111,19 +161,28 @@ struct MeetingWaveformTests {
         func bezelSamples(_ view: NSView) throws -> [NSColor] {
             let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: image)
-            return try [0, image.pixelsWide - 8].map { x in
-                try #require(image.colorAt(x: x, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            return try [(0, image.pixelsHigh / 2), (image.pixelsWide / 2, 4)].map { x, y in
+                try #require(image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
             }
         }
         let expected = try bezelSamples(reference)
         #expect(expected[0] != expected[1])
-        for field in [editor.start, editor.end, editor.instruction.field] {
+        for field in [editor.start, editor.end, instructions.instruction.field] {
             window.makeFirstResponder(nil)
             #expect(try bezelSamples(field) == expected)
             #expect(field.backgroundColor == StudioStyle.paper)
             #expect(field.textColor == StudioStyle.ink)
             try #require(window.makeFirstResponder(field))
             let text = try #require(field.currentEditor() as? NSTextView)
+            if field === editor.start || field === editor.end {
+                let manager = try #require(text.layoutManager)
+                let container = try #require(text.textContainer)
+                manager.ensureLayout(for: container)
+                let used = manager.usedRect(for: container).offsetBy(dx: text.textContainerOrigin.x, dy: text.textContainerOrigin.y)
+                let value = text.convert(used, to: field)
+                #expect(abs(value.midY - field.bounds.midY) <= 2)
+                #expect(value.maxX >= field.bounds.maxX - 10)
+            }
             #expect(text.backgroundColor == StudioStyle.paper)
             #expect(text.textColor == StudioStyle.ink)
             #expect(text.insertionPointColor == StudioStyle.accent)
@@ -158,8 +217,8 @@ struct MeetingWaveformTests {
         #expect(start.accessibilityPerformIncrement())
         #expect(end.accessibilityPerformDecrement())
         #expect(moves == [1100, 3900])
-        #expect(start.accessibilityValueDescription() == "00:01.100")
-        #expect(end.accessibilityValueDescription() == "00:03.900")
+        #expect(start.accessibilityValueDescription() == "00:01")
+        #expect(end.accessibilityValueDescription() == "00:03")
         start.setAccessibilityValue(2.4)
         #expect(moves.last == 2400)
         let left = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -207,17 +266,15 @@ struct MeetingWaveformTests {
         view.setMeeting(dir)
         await view.settled()
         let saved = RecordingRange(startMs: 300, endMs: 1500)
-        view.setRange(saved, instruction: "saved", versionID: "one", blocker: nil)
+        view.setRange(saved, versionID: "one", blocker: nil)
         let toggle = try button(view, "playback.range")
         toggle.state = .on
         try click(toggle)
-        #expect(!view.rangeEditor.instruction.isHidden)
         view.rangeEditor.move(.start, to: 700)
         view.play(from: 1.0)
         try await waitFor { view.player.currentTime().seconds > 0.99 }
         view.rangeEditor.move(.end, to: 1150)
         try await waitFor { view.player.rate == 0 && abs(view.player.currentTime().seconds - 0.7) < 0.002 }
-        view.rangeEditor.instruction.field.stringValue = "draft"
         let play = try button(view, "playback.play")
         view.stopPlayback()
         try await waitFor { abs(view.player.currentTime().seconds - 0.7) < 0.002 }
@@ -235,7 +292,6 @@ struct MeetingWaveformTests {
         view.stopPlayback()
         try click(button(view, "playback.range.cancel"))
         #expect(view.rangeEditor.isHidden)
-        #expect(view.rangeEditor.instruction.field.stringValue == "saved")
         view.stopPlayback()
         try await waitFor { abs(view.player.currentTime().seconds - 0.3) < 0.002 }
         #expect(abs(try #require(view.player.currentItem).forwardPlaybackEndTime.seconds - 1.5) < 0.001)

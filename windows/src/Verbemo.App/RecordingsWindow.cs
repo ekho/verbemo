@@ -42,6 +42,7 @@ internal sealed class RecordingsWindow : Window
     private readonly TextBlock metadata = Ui.Detail("");
     private readonly TextBlock processingSettings = Ui.Detail("");
     private readonly MeetingPlayer player = new();
+    private readonly MeetingInstructionEditor instructionEditor;
     public event EventHandler? MeetingRequested;
     public event EventHandler? SettingsRequested;
     private ApplicationNavigationState? navigation;
@@ -120,10 +121,11 @@ internal sealed class RecordingsWindow : Window
         finish.ToolTip = T("Try again whatever gave up or is waiting, keeping the transcript and every name typed by hand.",
             "Ещё раз попробовать то, что не получилось или ждёт, — расшифровка и имена, введённые вручную, остаются.");
         retranscribe = Ui.Button(T("Transcribe again ▾", "Расшифровать заново ▾"), OpenRetranscribeMenu);
-        player.RangeEditor.ApplyRequested += (range, instruction) =>
+        instructionEditor = new MeetingInstructionEditor((meeting, value) => runtime.SetSummaryInstructionAsync(meeting, value));
+        player.RangeEditor.ApplyRequested += range =>
         {
             if (Selected is { } row && FragmentUnavailable() is null)
-                _ = ApplyFragmentAsync(row, range, instruction);
+                _ = ApplyFragmentAsync(row, range);
         };
         listen = Ui.Button(T("Listen", "Слушать"), () => { if (Selected is { } row) Listen(row); });
         folder = Ui.Button(T("Open folder", "Открыть папку"), () => { if (Selected is { } row) OpenFolder(row); });
@@ -177,8 +179,11 @@ internal sealed class RecordingsWindow : Window
         titleRow.Children.Add(rename);
         Grid.SetRow(titleRow, 1);
         detail.Children.Add(titleRow);
-        Grid.SetRow(player, 2);
-        detail.Children.Add(player);
+        var playbackSection = new StackPanel();
+        playbackSection.Children.Add(player);
+        playbackSection.Children.Add(instructionEditor);
+        Grid.SetRow(playbackSection, 2);
+        detail.Children.Add(playbackSection);
         Grid.SetRow(problem, 3);
         detail.Children.Add(problem);
         Grid.SetRow(actions, 4);
@@ -246,6 +251,15 @@ internal sealed class RecordingsWindow : Window
         EventHandler changed = (_, _) => Dispatcher.InvokeAsync(ReloadAsync);
         runtime.SessionsChanged += changed;
         runtime.SettingsChanged += changed;
+        Closing += (_, args) =>
+        {
+            try { instructionEditor.FlushAsync().GetAwaiter().GetResult(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                args.Cancel = true;
+                Ui.ShowError(Ui.OwnerOf(layout), T("Could not save summary instructions", "Не удалось сохранить инструкцию для сводки"), ex.Message);
+            }
+        };
         Closed += (_, _) => { closed = true; runtime.SessionsChanged -= changed; runtime.SettingsChanged -= changed; player.Dispose(); };
         System.ComponentModel.PropertyChangedEventHandler motionChanged = (_, e) =>
         {
@@ -288,7 +302,7 @@ internal sealed class RecordingsWindow : Window
     {
         if (regenerate is null) return;
         var state = ActionState();
-        player.RangeEditor.SetAvailability(FragmentUnavailable(), state.SummaryEnabled);
+        player.RangeEditor.SetAvailability(FragmentUnavailable());
         var summaryTab = tabs.SelectedIndex == 0;
         regenerate.Visibility = retranscribe.Visibility = Visibility.Visible;
         regenerate.IsEnabled = state.Reason(MeetingAction.RegenerateSummary) is null;
@@ -326,9 +340,8 @@ internal sealed class RecordingsWindow : Window
                 case MeetingAction.CopySummary: await CopyArtifactAsync(ArtifactDirectory!, "summary.md", false); break;
                 case MeetingAction.RegenerateSummary:
                     var directory = ArtifactDirectory!;
-                    var summaryOptions = new SummaryInstructionDialog(Ui.OwnerOf(layout), runtime.Settings.InterfaceTheme);
-                    if (summaryOptions.ShowDialog() != true) return;
-                    await runtime.RegenerateSummaryAsync(directory, additionalInstruction: summaryOptions.Instruction);
+                    await instructionEditor.FlushAsync();
+                    await runtime.RegenerateSummaryAsync(directory);
                     break;
                 case MeetingAction.Retranscribe: OpenRetranscribeMenu(); break;
                 case MeetingAction.OpenFolder: OpenFolder(row); break;
@@ -455,6 +468,7 @@ internal sealed class RecordingsWindow : Window
     {
         // Action availability follows the selection immediately, before reading previews.
         ++transcriptShown;
+        instructionEditor.SelectMeeting(Selected?.Item.Directory);
         speakers.Children.Clear();
         if (Selected is not { } row)
         {
@@ -688,7 +702,7 @@ internal sealed class RecordingsWindow : Window
         void Add(string text, string? engine, bool enabled, string? why = null)
         {
             var item = new MenuItem { Header = text, IsEnabled = enabled, ToolTip = why };
-            item.Click += async (_, _) => await StartTranscriptionAsync(row, engine, version?.Range, version?.Request?.SummaryInstruction);
+            item.Click += async (_, _) => await StartTranscriptionAsync(row, engine, version?.Range);
             menu.Items.Add(item);
         }
         Add(T("With the engine in Settings", "Движком из настроек"), null, true);
@@ -711,12 +725,12 @@ internal sealed class RecordingsWindow : Window
 
     private bool submittingFragment;
 
-    private async Task ApplyFragmentAsync(Row row, RecordingRange range, string? instruction)
+    private async Task ApplyFragmentAsync(Row row, RecordingRange range)
     {
         if (submittingFragment) return;
         submittingFragment = true;
         var directory = row.Item.Directory;
-        player.RangeEditor.SetAvailability(T("Preparing fragment…", "Подготовка фрагмента…"), ActionState().SummaryEnabled);
+        player.RangeEditor.SetAvailability(T("Preparing fragment…", "Подготовка фрагмента…"));
         try
         {
             var (plan, untimed) = await RecordingFragments.PlanAsync(directory, range);
@@ -727,7 +741,8 @@ internal sealed class RecordingsWindow : Window
                     throw new InvalidOperationException(reason);
                 if (!ConfirmFragment(plan == FragmentPlan.CreateFull, untimed)) return;
             }
-            await runtime.ApplyFragmentAsync(directory, range, plan, instruction);
+            await instructionEditor.FlushAsync();
+            await runtime.ApplyFragmentAsync(directory, range, plan, null);
             if (Selected?.Item.Directory == directory)
             {
                 player.RangeEditor.Accept(range);
@@ -775,17 +790,18 @@ internal sealed class RecordingsWindow : Window
         return dialog.ShowDialog() == true;
     }
 
-    private async Task StartTranscriptionAsync(Row row, string? engine, RecordingRange? range = null, string? instruction = null)
+    private async Task StartTranscriptionAsync(Row row, string? engine, RecordingRange? range = null)
     {
         var directory = row.Item.Directory;
         try
         {
             var starting = T("Starting transcription…", "Запускаю расшифровку…");
             retranscribe.IsEnabled = false;
-            player.RangeEditor.SetAvailability(starting, ActionState().SummaryEnabled);
+            player.RangeEditor.SetAvailability(starting);
             processingStatus.Text = starting;
+            await instructionEditor.FlushAsync();
             if (range is null) await runtime.RetranscribeAsync(directory, engine);
-            else await runtime.RetranscribeRangeAsync(directory, engine, range, instruction);
+            else await runtime.RetranscribeRangeAsync(directory, engine, range, null);
             if (Selected?.Item.Directory == directory)
             {
                 selectedTranscriptKey = "pending";

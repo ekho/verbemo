@@ -22,7 +22,7 @@ public sealed partial class ProcessingCoordinator
             var baseline = Path.Combine(job, "full");
             await PrepareFragmentTranscriptAsync(directory, baseline, title, request with
                 { Range = null, FragmentId = null, SummaryInstruction = null, Plan = null }, null, token).ConfigureAwait(false);
-            if (!await WriteFragmentSummaryAsync(directory, baseline, null, token).ConfigureAwait(false)) return false;
+            if (!await WriteFragmentSummaryAsync(directory, baseline, token).ConfigureAwait(false)) return false;
             await TranscriptVersions.ArchiveAsync(directory, baseline, token).ConfigureAwait(false);
             SessionsChanged?.Invoke(this, EventArgs.Empty);
             full = await RecordingFragments.FullSourceAsync(directory, token).ConfigureAwait(false)
@@ -30,7 +30,7 @@ public sealed partial class ProcessingCoordinator
         }
 
         await PrepareFragmentTranscriptAsync(directory, fragment, title, request, full, token).ConfigureAwait(false);
-        if (!await WriteFragmentSummaryAsync(directory, fragment, request.SummaryInstruction, token).ConfigureAwait(false)) return false;
+        if (!await WriteFragmentSummaryAsync(directory, fragment, token).ConfigureAwait(false)) return false;
 
         // The entire new version is staged before touching the current one. Keep the
         // request until every file is installed so a restart can finish the same job.
@@ -100,7 +100,7 @@ public sealed partial class ProcessingCoordinator
         await TranscriptWriter.WriteAsync(staging, title, transcript, speakers.Names, token).ConfigureAwait(false);
     }
 
-    private async Task<bool> WriteFragmentSummaryAsync(string directory, string staging, string? instruction, CancellationToken token)
+    private async Task<bool> WriteFragmentSummaryAsync(string directory, string staging, CancellationToken token)
     {
         if (Has(staging, "summary.md")) return true;
         if (MeetingEgress.Route(EgressPurpose.Summary, settings()) is null)
@@ -120,7 +120,7 @@ public sealed partial class ProcessingCoordinator
         try
         {
             var markdown = await File.ReadAllTextAsync(Path.Combine(staging, "transcript.md"), token).ConfigureAwait(false);
-            await new SummaryService(languageModels, settings).GenerateAsync(staging, markdown, token, instruction).ConfigureAwait(false);
+            await new SummaryService(languageModels, settings).GenerateAsync(staging, markdown, token, meetingDirectory: directory).ConfigureAwait(false);
             File.Delete(Path.Combine(directory, "summary.deferred"));
             return true;
         }

@@ -139,7 +139,7 @@ struct RecordingFragmentsTests {
         let model = FakeModel("ollama") { index, _, prompt in
             if index == 0 {
                 #expect(prompt.contains("Full utterance."))
-                #expect(!prompt.contains("Keep decisions."))
+                #expect(prompt.contains("Keep decisions."))
                 return "Full notes."
             }
             #expect(prompt.contains("Cut utterance."))

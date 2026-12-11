@@ -70,10 +70,7 @@ internal sealed class RecordingWaveform : Grid
         handle.DragDelta += (_, _) =>
         {
             var seconds = wave.SecondsAt(Mouse.GetPosition(this).X - dragOffset);
-            var ms = (long)Math.Round(seconds * 10) * 100;
-            if (start && seconds == 0) ms = 0;
-            if (!start && seconds >= wave.Maximum) ms = (long)Math.Round(wave.Maximum * 1000);
-            editor.MoveHandle(start, ms);
+            editor.MoveHandle(start, (long)Math.Round(seconds * 1000));
         };
         handle.PreviewKeyDown += (_, e) =>
         {

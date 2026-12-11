@@ -17,13 +17,6 @@ final class MeetingRangeEditor: NSStackView, NSTextFieldDelegate {
     let start = StudioTextField(height: StudioStyle.inputHeight)
     let end = StudioTextField(height: StudioStyle.inputHeight)
     let apply = NSButton()
-    let instruction = SummaryInstructionView(showsLabel: false, field: StudioTextField(height: nil))
-    private let instructionToggle = NSButton()
-    private var instructionExpanded = false
-    var showsSummaryInstruction = true {
-        didSet { updateInstructionDisclosure() }
-    }
-    let destination = NSTextField(wrappingLabelWithString: "")
     let feedback = NSTextField(wrappingLabelWithString: "")
     private var wideTimeConstraints: [NSLayoutConstraint] = []
     private var narrowTimeConstraints: [NSLayoutConstraint] = []
@@ -32,6 +25,8 @@ final class MeetingRangeEditor: NSStackView, NSTextFieldDelegate {
     private let cancel = NSButton()
     private var steps: [(button: NSButton, edge: Edge, previous: Bool)] = []
     private var durationMs = 0
+    private var startMs: Int?
+    private var endMs: Int?
     private var starts: [Int] = [0]
     private var ends: [Int] = []
     var segments: [Transcript.Segment] = [] {
@@ -42,7 +37,7 @@ final class MeetingRangeEditor: NSStackView, NSTextFieldDelegate {
             validate()
         }
     }
-    var onApply: ((RecordingRange?, String?) -> Void)?
+    var onApply: ((RecordingRange) -> Void)?
     var onCancel: (() -> Void)?
     var onRangeChange: ((RecordingRange) -> Void)?
     var blocker: String? { didSet { validate() } }
@@ -60,9 +55,11 @@ final class MeetingRangeEditor: NSStackView, NSTextFieldDelegate {
             let caption = StudioStyle.caption(edge.label)
             field.identifier = .init("playback.range." + id)
             field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            field.alignment = .right
+            field.centersSingleLineText = true
             field.delegate = self
             field.setAccessibilityLabel(edge.label)
-            field.setAccessibilityHelp(localised("Enter a time such as 0:04.500.", "Введите время, например 0:04,500."))
+            field.setAccessibilityHelp(localised("Enter a time such as 0:04.", "Введите время, например 0:04."))
             field.widthAnchor.constraint(equalToConstant: 92).isActive = true
             let arrows = NSStackView()
             arrows.orientation = .vertical
@@ -130,22 +127,8 @@ final class MeetingRangeEditor: NSStackView, NSTextFieldDelegate {
         feedback.font = .systemFont(ofSize: 12)
         feedback.textColor = .labelColor
         feedback.identifier = .init("playback.range.feedback")
-        destination.font = .systemFont(ofSize: 12)
-        destination.textColor = StudioStyle.muted
-        instructionToggle.title = localised("Summary instructions", "Инструкция для сводки")
-        instructionToggle.identifier = .init("playback.range.instruction.toggle")
-        instructionToggle.imagePosition = .imageLeading
-        instructionToggle.isBordered = false
-        instructionToggle.font = .systemFont(ofSize: 12, weight: .medium)
-        instructionToggle.target = self
-        instructionToggle.action = #selector(toggleInstruction)
-        instructionToggle.setAccessibilityRole(.disclosureTriangle)
-        instructionToggle.setAccessibilityLabel(instructionToggle.title)
-        for view in [feedback, instructionToggle, instruction, destination] as [NSView] {
-            addArrangedSubview(view)
-            if view !== instructionToggle { view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true }
-        }
-        updateInstructionDisclosure()
+        addArrangedSubview(feedback)
+        feedback.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         apply.title = localised("Apply", "Применить")
         apply.identifier = .init("playback.range.apply")
         apply.target = self
@@ -173,38 +156,34 @@ final class MeetingRangeEditor: NSStackView, NSTextFieldDelegate {
         NSLayoutConstraint.activate(narrow ? narrowTimeConstraints : wideTimeConstraints)
     }
 
-    @objc private func toggleInstruction() {
-        instructionExpanded.toggle()
-        updateInstructionDisclosure()
-    }
-
-    private func updateInstructionDisclosure() {
-        instructionToggle.isHidden = !showsSummaryInstruction
-        instructionToggle.image = NSImage(systemSymbolName: instructionExpanded ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
-        instructionToggle.setAccessibilityExpanded(instructionExpanded)
-        instruction.isHidden = !showsSummaryInstruction || !instructionExpanded
-    }
-
     func populate(range: RecordingRange?, durationMs: Int) {
         self.durationMs = durationMs
-        instructionExpanded = !instruction.text.isEmpty
-        updateInstructionDisclosure()
-        start.stringValue = Self.time(range?.startMs ?? 0)
-        end.stringValue = Self.time(range?.endMs ?? durationMs)
+        setTime(.start, to: range?.startMs ?? 0)
+        setTime(.end, to: range?.endMs ?? durationMs)
         validate()
+    }
+
+    private func setTime(_ edge: Edge, to ms: Int) {
+        if edge == .start {
+            startMs = ms
+            start.stringValue = Self.time(ms)
+        } else {
+            endMs = ms
+            end.stringValue = Self.time(ms)
+        }
     }
 
     func move(_ edge: Edge, to position: Int) {
         guard durationMs > 0 else { return }
-        let lower = min(durationMs - 1, Self.milliseconds(start.stringValue) ?? 0)
-        let upper = max(1, min(durationMs, Self.milliseconds(end.stringValue) ?? durationMs))
+        let lower = min(durationMs - 1, startMs ?? 0)
+        let upper = max(1, min(durationMs, endMs ?? durationMs))
         switch edge {
         case .start:
-            start.stringValue = Self.time(max(0, min(upper - 1, position)))
-            end.stringValue = Self.time(upper)
+            setTime(.start, to: max(0, min(upper - 1, position)))
+            setTime(.end, to: upper)
         case .end:
-            end.stringValue = Self.time(min(durationMs, max(lower + 1, position)))
-            start.stringValue = Self.time(lower)
+            setTime(.end, to: min(durationMs, max(lower + 1, position)))
+            setTime(.start, to: lower)
         }
         validate()
     }
@@ -238,16 +217,20 @@ final class MeetingRangeEditor: NSStackView, NSTextFieldDelegate {
     @objc private func cancelEditing() { onCancel?() }
     @objc private func submit() {
         guard let bounds = validatedBounds, blocker == nil else { return }
-        let text = instruction.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        onApply?(bounds, !showsSummaryInstruction || text.isEmpty ? nil : text)
+        onApply?(bounds)
     }
-    func controlTextDidChange(_ obj: Notification) { validate() }
 
-    private var validatedBounds: RecordingRange? {
-        guard let lower = Self.milliseconds(start.stringValue),
-              let upper = Self.milliseconds(end.stringValue),
-              lower < upper, upper <= durationMs else { return nil }
-        return .init(startMs: lower, endMs: upper)
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField else { return }
+        let value = Self.milliseconds(field.currentEditor()?.string ?? field.stringValue)
+        if field === start { startMs = value }
+        if field === end { endMs = value }
+        validate()
+    }
+
+    var validatedBounds: RecordingRange? {
+        guard let startMs, let endMs, startMs < endMs, endMs <= durationMs else { return nil }
+        return .init(startMs: startMs, endMs: endMs)
     }
 
     private func cutWarning(_ bounds: RecordingRange) -> String? {
@@ -268,8 +251,8 @@ final class MeetingRangeEditor: NSStackView, NSTextFieldDelegate {
         let bounds = validatedBounds
         let issue: String?
         if durationMs == 0 { issue = nil }
-        else if Self.milliseconds(start.stringValue) == nil || Self.milliseconds(end.stringValue) == nil {
-            issue = localised("Enter a time such as 0:04.500.", "Введите время, например 0:04,500.")
+        else if startMs == nil || endMs == nil {
+            issue = localised("Enter a time such as 0:04.", "Введите время, например 0:04.")
         } else if bounds == nil {
             issue = localised("Start must be before end, within the recording.", "Начало должно быть раньше конца, обе метки — в пределах записи.")
         } else { issue = blocker ?? bounds.flatMap(cutWarning) }
@@ -290,29 +273,20 @@ final class MeetingRangeEditor: NSStackView, NSTextFieldDelegate {
 
     static func time(_ ms: Int) -> String {
         let seconds = ms / 1000
-        let base = seconds >= 3600 ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        return seconds >= 3600 ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
             : String(format: "%02d:%02d", seconds / 60, seconds % 60)
-        return ms % 1000 == 0 ? base : base + String(format: ".%03d", ms % 1000)
     }
 
     static func milliseconds(_ text: String) -> Int? {
-        let time = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
-        let parts = time.split(separator: ":", omittingEmptySubsequences: false)
-        guard (1...3).contains(parts.count), let last = parts.last else { return nil }
-        let seconds = last.split(separator: ".", omittingEmptySubsequences: false)
-        let units = Array(parts.dropLast()) + seconds.prefix(1)
-        guard (1...2).contains(seconds.count), units.count == parts.count else { return nil }
-        var total = 0
-        for (index, part) in units.enumerated() {
+        let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", omittingEmptySubsequences: false)
+        guard (1...3).contains(parts.count) else { return nil }
+        var seconds = 0
+        for (index, part) in parts.enumerated() {
             guard !part.isEmpty, part.utf8.allSatisfy({ (48...57).contains($0) }),
                   let value = Int(part), index == 0 || value < 60,
-                  value < Int.max / 1000, total <= (Int.max / 1000 - value) / 60 else { return nil }
-            total = total * 60 + value
+                  value <= Int.max / 1000, seconds <= (Int.max / 1000 - value) / 60 else { return nil }
+            seconds = seconds * 60 + value
         }
-        let fraction = seconds.count == 2 ? String(seconds[1]) : "0"
-        guard (1...3).contains(fraction.count), fraction.utf8.allSatisfy({ (48...57).contains($0) }),
-              let ms = Int(fraction.padding(toLength: 3, withPad: "0", startingAt: 0)),
-              total <= (Int.max - ms) / 1000 else { return nil }
-        return total * 1000 + ms
+        return seconds * 1000
     }
 }

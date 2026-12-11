@@ -128,6 +128,7 @@ enum PostProcessor {
         defer { SessionClaim.release(root) }
         let transcript = try validate()
         try Task.checkCancellation()
+        if let instruction = request?.additionalInstruction { try MeetingSummaryInstruction.save(instruction, in: root) }
         if request != nil {
             // A one-run destination must never become a configured background retry.
             try SessionState.amend(dir, with: [SessionState.Key.summaryManual: true])
@@ -145,7 +146,7 @@ enum PostProcessor {
         let names = SpeakerNames.read(from: dir)
         ProcessingOperations.shared.stage(.summary, artifactDirectory: dir)
         defer { ProcessingOperations.shared.stage(.postProcessing, artifactDirectory: dir) }
-        let generated = await Summarizer.summarize(transcript: transcript.named(with: names), context: context, into: dir, request: request)
+        let generated = await Summarizer.summarize(transcript: transcript.named(with: names), context: context, into: dir, request: request, meeting: root)
         guard generated != nil else {
             try Task.checkCancellation()
             throw SummaryRegenerationError.unavailable(localised(
@@ -300,7 +301,7 @@ enum PostProcessor {
             throw SummaryRegenerationError.unavailable("A finished transcript is required before post-processing.")
         }
 
-        let work = try await finishClaimed(dir, policy: policy, retryFailed: retryFailed)
+        let work = try await finishClaimed(dir, meeting: root, policy: policy, retryFailed: retryFailed)
         try RecordingFragments.finishIfSummarized(in: dir)
         if let stopHook {
             await StopHook.fireWhileClaimedIfOwed(dir, command: stopHook)
@@ -309,7 +310,7 @@ enum PostProcessor {
         return work
     }
 
-    private static func finishClaimed(_ dir: URL, policy: Policy, retryFailed: Bool) async throws -> Work {
+    private static func finishClaimed(_ dir: URL, meeting: URL, policy: Policy, retryFailed: Bool) async throws -> Work {
         let work = outstanding(dir, policy: policy, retryFailed: retryFailed)
         guard !work.isEmpty else { return work }
 
@@ -353,7 +354,7 @@ enum PostProcessor {
             // The summarizer reads speaker labels straight off the segments,
             // so hand it a renamed copy rather than a note about the names.
             let generated = await Summarizer.summarize(
-                transcript: transcript.named(with: names), context: context, into: dir
+                transcript: transcript.named(with: names), context: context, into: dir, meeting: meeting
             )
             if generated == nil {
                 ProcessingOperations.shared.reportFailure(localised(

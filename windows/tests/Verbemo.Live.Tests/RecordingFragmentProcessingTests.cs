@@ -112,7 +112,7 @@ public sealed class RecordingFragmentProcessingTests
             Assert.Equal(existingFull ? cut ? 1 : 0 : 1, engine.Durations.Count);
             Assert.Equal(existingFull ? 1 : 2, prompts.Count);
             var prompt = prompts.Last();
-            Assert.Contains("Focus on the decision", prompt);
+            Assert.All(prompts, sent => Assert.Contains("Focus on the decision", sent));
             Assert.DoesNotContain("outside", prompt);
             Assert.Contains(cut ? "clipped speech" : "inside", prompt);
             Assert.Equal(range.StartMs, (await CurrentAsync()).Segments.Single().StartMs);
@@ -149,6 +149,7 @@ public sealed class RecordingFragmentProcessingTests
             Assert.Equal(3, versions.Count);
             Assert.Equal(firstFragment, versions[1].Request!.FragmentId);
             Assert.NotEqual(firstFragment, versions[2].Request!.FragmentId);
+            Assert.Contains("Focus on the decision", prompts.Last());
             // The older full version remains the source, including for different markers and pure silence.
             var silence = new RecordingRange(200, 400);
             var calls = prompts.Count;

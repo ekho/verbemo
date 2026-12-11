@@ -563,6 +563,9 @@ public sealed class VerbemoRuntime : IAsyncDisposable
     public Task RetranscribeRangeAsync(string directory, string? engine, RecordingRange range, string? summaryInstruction = null) =>
         processing.RetranscribeRangeAsync(directory, engine, range, summaryInstruction: summaryInstruction);
 
+    public Task SetSummaryInstructionAsync(string directory, string instruction, CancellationToken cancellationToken = default) =>
+        MeetingSummaryInstruction.WriteAsync(directory, instruction, cancellationToken);
+
     public Task RegenerateSummaryAsync(string directory, CancellationToken cancellationToken = default, string? additionalInstruction = null) =>
         processing.RegenerateSummaryAsync(directory, cancellationToken, additionalInstruction: additionalInstruction);
 

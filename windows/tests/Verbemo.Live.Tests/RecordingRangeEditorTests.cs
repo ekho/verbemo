@@ -30,26 +30,29 @@ public sealed class RecordingRangeEditorTests
         Click(Step(false, 1));
         Assert.Equal(RecordingRange.Full, editor.PlaybackRange);
         var start = RecordingActionsTests.Field<TextBox>(editor, "start");
-        start.Text = "0:02,1";
-        Assert.Equal(2100, editor.PlaybackRange.StartMs);
-        Assert.Equal(Visibility.Visible, RecordingActionsTests.Field<TextBlock>(editor, "problem").Visibility);
-        Assert.Equal(42900, RecordingRangeEditor.Parse(RecordingActionsTests.Field<TextBlock>(editor, "length").Text));
+        var end = RecordingActionsTests.Field<TextBox>(editor, "end");
         var actions = editor.Children.OfType<WrapPanel>().Last().Children.Cast<Button>().ToArray();
-        Assert.Equal(2, actions.Length);
-        RecordingRange? submitted = null;
-        string? submittedInstruction = null;
-        editor.SetAvailability(null, true);
-        var options = RecordingActionsTests.Field<Expander>(editor, "instructionOptions");
-        Assert.False(options.IsExpanded);
-        options.IsExpanded = true;
-        RecordingActionsTests.Field<TextBox>(editor, "instruction").Text = "  Omit greetings.  ";
-        editor.ApplyRequested += (range, text) => (submitted, submittedInstruction) = (range, text);
-        editor.SetAvailability("Busy", true);
+        start.Text = "0:02,1";
         Assert.False(actions[1].IsEnabled);
-        editor.SetAvailability(null, true);
+        start.Text = "0:02";
+        Assert.Equal(2000, editor.PlaybackRange.StartMs);
+        Assert.Equal(Visibility.Visible, RecordingActionsTests.Field<TextBlock>(editor, "problem").Visibility);
+        Assert.Equal("00:43", RecordingActionsTests.Field<TextBlock>(editor, "length").Text);
+        Click(Step(false, -1));
+        Assert.Equal("00:08", end.Text);
+        start.Text = "0:03";
+        RecordingRange? submitted = null;
+        editor.ApplyRequested += range => submitted = range;
+        editor.SetAvailability("Busy");
+        Assert.False(actions[1].IsEnabled);
+        editor.SetAvailability(null);
         Click(actions[1]);
-        Assert.Equal(new RecordingRange(2100, null), submitted);
-        Assert.Equal("Omit greetings.", submittedInstruction);
+        Assert.Equal(new RecordingRange(3000, 8300), submitted);
+        Assert.All(new[] { start, end }, field =>
+        {
+            Assert.Equal(TextAlignment.Right, field.TextAlignment);
+            Assert.Equal(VerticalAlignment.Center, field.VerticalContentAlignment);
+        });
         Click(actions[0]);
         Assert.Equal(RecordingRange.Full, editor.PlaybackRange);
         Assert.False(editor.Editing);
@@ -84,11 +87,14 @@ public sealed class RecordingRangeEditorTests
         var editor = new RecordingRangeEditor();
         editor.Begin();
         editor.SetDuration(12000);
-        editor.SetAvailability(null, true);
-        RecordingActionsTests.Field<Expander>(editor, "instructionOptions").IsExpanded = true;
-        var fields = new[] { "start", "end", "instruction" }
-            .Select(name => RecordingActionsTests.Field<TextBox>(editor, name)).ToArray();
-        var window = new Window { Content = editor, Width = 480, Height = 410, ShowInTaskbar = false };
+        var settings = new MeetingInstructionEditor((_, _) => Task.CompletedTask) { Visibility = Visibility.Visible, IsExpanded = true };
+        settings.Box.IsEnabled = true;
+        var fields = new[] { RecordingActionsTests.Field<TextBox>(editor, "start"),
+            RecordingActionsTests.Field<TextBox>(editor, "end"), settings.Box };
+        var panel = new StackPanel();
+        panel.Children.Add(editor);
+        panel.Children.Add(settings);
+        var window = new Window { Content = panel, Width = 480, Height = 410, ShowInTaskbar = false };
         try
         {
             window.Show();
@@ -118,10 +124,12 @@ public sealed class RecordingRangeEditorTests
     });
 
     [Theory]
-    [InlineData("4,5", 4500L)]
-    [InlineData("75.5", 75500L)]
-    [InlineData("01:00:02.073", 3602073L)]
-    [InlineData("59:59,3", 3599300L)]
+    [InlineData("4,5", null)]
+    [InlineData("75.5", null)]
+    [InlineData("01:00:02.073", null)]
+    [InlineData("59:59,3", null)]
+    [InlineData("75", 75000L)]
+    [InlineData("59:59", 3599000L)]
     [InlineData("27:00:04", 97204000L)]
     [InlineData("1:60", null)]
     [InlineData("1:02:60", null)]
@@ -132,26 +140,62 @@ public sealed class RecordingRangeEditorTests
         if (expected.HasValue) Assert.Equal(expected, RecordingRangeEditor.Parse(RecordingRangeEditor.Format(expected.Value)));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Summary_dialog_focuses_the_optional_field_and_only_submits_on_create(bool accept) => ApplicationWindowTests.OnSta(() =>
+    [Fact]
+    public void Reopening_drafts_and_adjacent_subsecond_utterances_keeps_both_exact_markers() => ApplicationWindowTests.OnSta(() =>
     {
-        var dialog = new SummaryInstructionDialog(null, "light");
-        var content = (StackPanel)dialog.Content;
-        var field = content.Children.OfType<SummaryInstructionField>().Single().Box;
-        var buttons = content.Children.OfType<WrapPanel>().Single().Children.Cast<Button>().ToArray();
-        bool fieldFocused = false;
-        dialog.Loaded += (_, _) => dialog.Dispatcher.InvokeAsync(() =>
-        {
-            fieldFocused = FocusManager.GetFocusedElement(dialog) == field;
-            field.Text = "  Omit the greetings.  ";
-            Click(buttons.Single(button => accept ? button.IsDefault : button.IsCancel));
-        }, DispatcherPriority.ContextIdle);
-        Assert.Equal(accept, dialog.ShowDialog());
-        Assert.True(fieldFocused);
-        Assert.Equal(accept ? "Omit the greetings." : "", dialog.Instruction);
+        var editor = new RecordingRangeEditor();
+        editor.Accept(new RecordingRange(1180, 5937));
+        editor.SetDuration(12075);
+        editor.SetSegments([new(1180, 2930, "One"), new(1640, 5937, "Two")]);
+        editor.Begin();
+        var start = RecordingActionsTests.Field<TextBox>(editor, "start");
+        var end = RecordingActionsTests.Field<TextBox>(editor, "end");
+        Assert.Equal("00:01", start.Text);
+        Assert.Equal("00:05", end.Text);
+        var arrows = RecordingActionsTests.Field<List<(Button Button, bool Start, int Direction)>>(editor, "steps");
+        Click(arrows.Single(arrow => arrow.Start && arrow.Direction > 0).Button);
+        Assert.Equal("00:01", start.Text);
+        Assert.Equal(new RecordingRange(1640, 5937), editor.PlaybackRange);
+        end.Text = "00:07";
+        Assert.Equal(new RecordingRange(1640, 7000), editor.PlaybackRange);
     });
+
+    [Fact]
+    public void Meeting_instruction_survives_switch_during_autosave_and_clearing() =>
+        ApplicationWindowTests.OnSta(() => InterfaceRegressionTests.RunAsync(async () =>
+        {
+            var root = Directory.CreateTempSubdirectory("verbemo-meeting-instructions-");
+            try
+            {
+                var a = root.CreateSubdirectory("first").FullName;
+                var b = root.CreateSubdirectory("second").FullName;
+                var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var editor = new MeetingInstructionEditor(async (meeting, value) =>
+                {
+                    if (value == "First draft") await release.Task.ConfigureAwait(false);
+                    await MeetingSummaryInstruction.WriteAsync(meeting, value);
+                });
+                editor.SelectMeeting(a);
+                await editor.Ready;
+                editor.Box.Text = "First draft";
+                editor.SelectMeeting(b);
+                await editor.Ready;
+                Assert.Equal("", editor.Box.Text);
+                editor.Box.Text = "Second meeting";
+                editor.SelectMeeting(a);
+                await editor.Ready;
+                Assert.Equal("First draft", editor.Box.Text);
+                editor.Box.Text = "Latest edit";
+                release.SetResult();
+                await editor.FlushAsync();
+                Assert.Equal("Latest edit", MeetingSummaryInstruction.Read(a));
+                Assert.Equal("Second meeting", MeetingSummaryInstruction.Read(b));
+                editor.Box.Text = "";
+                await editor.FlushAsync();
+                Assert.Equal("", MeetingSummaryInstruction.Read(a));
+            }
+            finally { root.Delete(true); }
+        }));
 
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 }

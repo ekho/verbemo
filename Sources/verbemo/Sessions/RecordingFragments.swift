@@ -100,6 +100,7 @@ enum RecordingFragments {
             currentPlan == .recognizeAudio && request.fragmentPlan == .reuseSegments {
             throw CocoaError(.fileReadCorruptFile)
         }
+        if let instruction = request.summaryInstruction { try MeetingSummaryInstruction.save(instruction, in: dir) }
         try SessionState.amend(dir, with: [pendingKey: try object(request), markersKey: try object(range),
             SessionState.Key.preserveAudioForRange: true, SessionState.Key.transcriptionFailed: nil,
             SessionState.Key.transcriptionAttempts: nil, SessionState.Key.transcriptionDeferred: nil])

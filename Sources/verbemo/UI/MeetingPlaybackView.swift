@@ -20,7 +20,18 @@ final class MeetingPlaybackView: JournalSurface {
     private let waveform = MeetingWaveform()
     private let axisEnd = StudioStyle.caption("00:00")
     private let savedLabel = StudioStyle.caption("")
-    private var savedInstruction: String?
+    let summaryInstructionSection = MeetingSummaryInstructionSection()
+    var onSummaryInstructionChange: ((String) -> Void)? {
+        get { summaryInstructionSection.onChange }
+        set { summaryInstructionSection.onChange = newValue }
+    }
+    var summaryInstruction: String? {
+        let text = summaryInstructionSection.instruction.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+    func configureSummaryInstruction(_ value: String?, meetingID: String, enabled: Bool) {
+        summaryInstructionSection.configure(value, meetingID: meetingID, enabled: enabled)
+    }
     private var sampling: Task<Void, Never>?
     private let time = NSTextField(labelWithString: "00:00 / 00:00")
     private let volume = NSSlider(value: 1, minValue: 0, maxValue: 1, target: nil, action: nil)
@@ -173,13 +184,12 @@ final class MeetingPlaybackView: JournalSurface {
         return item
     }
 
-    func setRange(_ range: RecordingRange?, instruction: String?, versionID: String, blocker: String?, segments: [Transcript.Segment] = []) {
+    func setRange(_ range: RecordingRange?, versionID: String, blocker: String?, segments: [Transcript.Segment] = []) {
         rangeEditor.segments = segments
         if rangeEditor.blocker != blocker { rangeEditor.blocker = blocker }
-        guard range != savedRange || versionID != markerVersion || savedInstruction != instruction else { return }
+        guard range != savedRange || versionID != markerVersion else { return }
         markerVersion = versionID
         savedRange = range
-        savedInstruction = instruction
         // A newly queued job or a different version supplies its own markers.
         closeRangeEditor()
     }
@@ -194,7 +204,6 @@ final class MeetingPlaybackView: JournalSurface {
         let editing = !rangeEditor.isHidden
         waveform.editing = false
         rangeEditor.isHidden = true
-        rangeEditor.instruction.field.stringValue = savedInstruction ?? ""
         rangeToggle.isHidden = false
         rangeToggle.state = .off
         updateRangeLabel()
@@ -247,9 +256,7 @@ final class MeetingPlaybackView: JournalSurface {
         guard sources != next else { return }
         savedRange = nil
         markerVersion = nil
-        savedInstruction = nil
         rangeEditor.segments = []
-        rangeEditor.instruction.field.stringValue = ""
         closeRangeEditor()
         sources = next
         loading?.cancel()

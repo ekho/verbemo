@@ -704,7 +704,7 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         header.sizingOptions = [.intrinsicContentSize]
         header.identifier = .init("meeting.studio-header")
         meetingHeader = header
-        let detail = NSStackView(views: [detailMeta, titleRow, openActiveButton, audioPlayer, header, detailTabs])
+        let detail = NSStackView(views: [detailMeta, titleRow, openActiveButton, audioPlayer, audioPlayer.summaryInstructionSection, header, detailTabs])
         detail.orientation = .vertical
         detail.distribution = .fill
         detail.alignment = .leading
@@ -974,8 +974,12 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
     private func regenerateSummary() {
         guard currentActions.reason(for: .regenerateSummary) == nil, let dir = artifactDirectory,
               let item = selected, panel.attachedSheet == nil else { updateButtons(); return }
+        let instruction: String
+        do { instruction = try MeetingSummaryInstruction.read(in: item.dir, versions: versions) }
+        catch { say(error.localizedDescription, about: item); return }
         setWorking(true, in: item.dir)
         if let saved = summarySheets[item.dir], saved.version == dir {
+            saved.sheet.instruction.field.stringValue = instruction
             saved.sheet.selectionChanged()
             panel.beginSheet(saved.sheet.window)
             return
@@ -996,6 +1000,7 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
             setWorking(false, in: item.dir)
             reload()
         })
+        sheet.instruction.field.stringValue = instruction
         summarySheets[item.dir] = (dir, sheet)
         panel.beginSheet(sheet.window)
     }
@@ -1601,17 +1606,35 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         repeatButton.setAccessibilityLabel(transcriptAction)
         repeatButton.isEnabled = actions.reason(for: .retranscribe) == nil
         repeatButton.toolTip = actions.reason(for: .retranscribe) ?? transcriptAction
+        configureSummaryInstruction(for: item)
         configureRangeEditor(for: item, actions: actions)
     }
 
-    private func selectedMarkers(in session: URL) throws -> (range: RecordingRange?, instruction: String?) {
+    private func selectedRange(in session: URL) throws -> RecordingRange? {
         if let version = selectedVersion, !version.isRequest {
-            return (try TranscriptVersions.appliedRange(in: version.dir), TranscriptVersions.appliedSummaryInstruction(in: version.dir))
+            return try TranscriptVersions.appliedRange(in: version.dir)
         }
-        if let pending = try TranscriptVersions.readRequest(session) {
-            return (pending.range, pending.summaryInstruction)
+        if let pending = try TranscriptVersions.readRequest(session) { return pending.range }
+        return try TranscriptVersions.appliedRange(in: session)
+    }
+
+    private func configureSummaryInstruction(for item: SessionInventory.Item?) {
+        audioPlayer.onSummaryInstructionChange = nil
+        guard let item else {
+            audioPlayer.configureSummaryInstruction(nil, meetingID: "", enabled: false)
+            return
         }
-        return (try TranscriptVersions.appliedRange(in: session), TranscriptVersions.appliedSummaryInstruction(in: session))
+        do {
+            let text = try MeetingSummaryInstruction.read(in: item.dir, versions: versions)
+            audioPlayer.configureSummaryInstruction(text, meetingID: item.dir.path, enabled: true)
+            audioPlayer.onSummaryInstructionChange = { [weak self] value in
+                do { try MeetingSummaryInstruction.save(value, in: item.dir) }
+                catch { self?.say(error.localizedDescription, about: item) }
+            }
+        } catch {
+            audioPlayer.configureSummaryInstruction(nil, meetingID: item.dir.path, enabled: false)
+            say(error.localizedDescription, about: item)
+        }
     }
 
     private func configureRangeEditor(for item: SessionInventory.Item?, actions: MeetingActionState) {
@@ -1619,45 +1642,28 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         editor.onApply = nil
         guard let item, item.hasAudio else { return }
         let meetingID = item.dir.path
-        let markers: (range: RecordingRange?, instruction: String?)
+        let range: RecordingRange?
         let source: Transcript?
         let pending: TranscriptVersions.Request?
         do {
             pending = try RecordingFragments.pending(in: item.dir)
-            markers = (try RecordingFragments.markers(in: item.dir),
-                       try pending?.summaryInstruction ?? TranscriptVersions.readRequest(item.dir)?.summaryInstruction
-                       ?? TranscriptVersions.appliedSummaryInstruction(in: item.dir))
+            range = try RecordingFragments.markers(in: item.dir)
             source = try RecordingFragments.fullTranscript(in: item.dir, versions: versions)
         } catch {
-            audioPlayer.setRange(nil, instruction: nil, versionID: meetingID,
+            audioPlayer.setRange(nil, versionID: meetingID,
                                  blocker: localised("Could not read the recording markers or full transcript.",
                                                     "Не удалось прочитать маркеры или полную расшифровку."))
-            editor.destination.stringValue = ""
             return
         }
         let choice = TranscriptVersions.Request.capture(engine: EngineResolver.configuredEngine(for: item.dir))
-        editor.showsSummaryInstruction = actions.summaryEnabled
-        let settings = Config.summary()
-        let summaryDestination: String
-        if !actions.summaryEnabled {
-            summaryDestination = localised("Summaries are off.", "Сводки отключены.")
-        } else if settings.backend == "auto" {
-            summaryDestination = localised("Automatic summaries may send the transcript to a cloud service.",
-                                          "При автовыборе сервиса сводки текст может отправляться в облако.")
-        } else {
-            summaryDestination = localised("Summary service: ", "Сервис сводки: ")
-                + SummaryRequest.destination(settings.backend, settings: settings) + "."
-        }
-        editor.destination.stringValue = Self.rangeAudioDestination(engine: choice.engine,
-            cloud: EngineResolver.cloudProvider(configured: choice.engine),
-            supportsLocalModels: Platform.supportsLocalModels) + " " + summaryDestination
         let blocker = rangeSubmission == item.dir
             ? localised("Preparing the fragment…", "Подготовка фрагмента…")
             : Self.fragmentBlocker(actions, fragmentPending: pending != nil)
-        audioPlayer.setRange(markers.range, instruction: markers.instruction, versionID: meetingID,
+        audioPlayer.setRange(range, versionID: meetingID,
                              blocker: blocker, segments: source?.segments ?? [])
-        editor.onApply = { [weak self] range, instruction in
-            guard let self, let range, selected?.dir == item.dir, rangeSubmission == nil else { return }
+        editor.onApply = { [weak self] range in
+            guard let self, selected?.dir == item.dir, rangeSubmission == nil else { return }
+            let instruction = audioPlayer.summaryInstruction
             rangeSubmission = item.dir
             updateButtons()
             Task { @MainActor in
@@ -1719,19 +1725,6 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         } catch {
             say(error.localizedDescription, about: item)
         }
-    }
-
-    static func rangeAudioDestination(engine: String, cloud: String, supportsLocalModels: Bool) -> String {
-        let provider = RecordingsEngineName.name(cloud)
-        if Config.localEngines.contains(engine) && supportsLocalModels {
-            let name = RecordingsEngineName.name(engine)
-            return localised("Audio: \(name) on this Mac.", "Аудио: \(name) на этом Mac.")
-        }
-        if Config.cloudEngines.contains(engine) || !supportsLocalModels {
-            return localised("Audio: \(provider) in the cloud.", "Аудио: \(provider) в облаке.")
-        }
-        return localised("Audio: automatic, on this Mac or via \(provider) in the cloud.",
-                         "Аудио: автоматически, на этом Mac или через \(provider) в облаке.")
     }
 
     private func updateDiarization(for item: SessionInventory.Item) {
@@ -1994,18 +1987,21 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
             Из звука будет сделана новая расшифровка. Нынешняя расшифровка, имена \
             участников и сводка сохранятся отдельным вариантом.
             """)
-        let markers: (range: RecordingRange?, instruction: String?)
-        do { markers = try selectedMarkers(in: item.dir) }
-        catch {
-            say(localised("Could not read the saved markers.", "Не удалось прочитать сохранённые метки."), about: item)
+        let range: RecordingRange?
+        let instruction: String
+        do {
+            range = try selectedRange(in: item.dir)
+            instruction = try MeetingSummaryInstruction.read(in: item.dir, versions: versions)
+        } catch {
+            say(error.localizedDescription, about: item)
             return
         }
-        if let range = markers.range {
+        if let range {
             let interval = MeetingRangeEditor.time(range.startMs) + " – " + MeetingRangeEditor.time(range.endMs)
             alert.informativeText += "\n" + localised("Selected range: ", "Фрагмент записи: ") + interval
         }
-        let options = RetranscriptionOptionsView(session: item.dir, engine: engine, range: markers.range,
-                                                summaryInstruction: markers.instruction)
+        let options = RetranscriptionOptionsView(session: item.dir, engine: engine, range: range,
+                                                summaryInstruction: instruction)
         alert.accessoryView = options
         alert.addButton(withTitle: localised("Transcribe again", "Расшифровать заново"))
         alert.addButton(withTitle: localised("Cancel", "Отмена")).keyEquivalent = "\u{1b}"

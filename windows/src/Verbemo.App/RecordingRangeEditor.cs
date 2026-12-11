@@ -15,9 +15,8 @@ internal sealed class RecordingRangeEditor : StackPanel
     private readonly TextBlock length = Ui.Status();
     private readonly TextBlock problem = Ui.Status("", Ui.Caution);
     private readonly Button apply;
-    private readonly Expander instructionOptions = new();
-    private readonly TextBox instruction;
-    private string savedInstruction = "";
+    private long? startMs, endMs;
+    private bool followsRecordingEnd;
     private readonly List<(Button Button, bool Start, int Direction)> steps = [];
     private IReadOnlyList<TranscriptSegment> segments = [];
     private long[] starts = [0], ends = [];
@@ -27,7 +26,7 @@ internal sealed class RecordingRangeEditor : StackPanel
     private bool updating;
     internal bool Editing => Visibility == Visibility.Visible;
     internal RecordingRange PlaybackRange { get; private set; } = RecordingRange.Full;
-    internal event Action<RecordingRange, string?>? ApplyRequested;
+    internal event Action<RecordingRange>? ApplyRequested;
     internal event Action? Changed;
     internal event Action? Closed;
 
@@ -38,46 +37,45 @@ internal sealed class RecordingRangeEditor : StackPanel
         Visibility = Visibility.Collapsed;
         Margin = new Thickness(0, 10, 0, 0);
         Children.Add(Ui.Heading(T("Transcription fragment", "Фрагмент для расшифровки")));
-        Children.Add(Ui.Status(T("Drag the handles or enter a time, e.g. 0:04.5.", "Перетащите края или введите время, например 0:04,5.")));
+        Children.Add(Ui.Status(T("Drag the handles or enter a time, e.g. 0:04.", "Перетащите края или введите время, например 0:04.")));
         var fields = new WrapPanel { Margin = new Thickness(0, 6, 0, 4) };
         start = Marker(true, T("Start", "Начало"));
         end = Marker(false, T("End", "Конец"));
         var durationGroup = new StackPanel();
         durationGroup.Children.Add(Ui.Detail(T("Duration", "Длительность")));
-        durationGroup.Children.Add(length);
+        length.TextAlignment = TextAlignment.Right;
+        length.VerticalAlignment = VerticalAlignment.Center;
+        var lengthRow = new Grid { Height = 40, MinWidth = 68 };
+        lengthRow.Children.Add(length);
+        durationGroup.Children.Add(lengthRow);
         fields.Children.Add(durationGroup);
         Children.Add(fields);
         AutomationProperties.SetLiveSetting(problem, AutomationLiveSetting.Polite);
         Children.Add(problem);
-        var field = Ui.Field(T("For example, omit the conversation about the weekend.",
-            "Например, пропусти разговор о выходных."), multiline: true);
-        instruction = field.Box;
-        instruction.SetResourceReference(StyleProperty, "FragmentField");
-        foreach (var hint in field.View.Children.OfType<TextBlock>()) hint.SetResourceReference(TextBlock.ForegroundProperty, "JournalMuted");
-        instruction.MinHeight = 48;
-        var instructionLabel = T("Summary instructions (optional)", "Инструкция для сводки (необязательно)");
-        AutomationProperties.SetName(instruction, instructionLabel);
-        instructionOptions.Header = instructionLabel;
-        instructionOptions.Content = field.View;
-        instructionOptions.Margin = new Thickness(0, 3, 0, 5);
-        Children.Add(instructionOptions);
         var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        actions.Children.Add(Ui.Button(T("Cancel", "Отмена"), () =>
-        {
-            instruction.Text = savedInstruction;
-            Accept(applied);
-        }));
+        actions.Children.Add(Ui.Button(T("Cancel", "Отмена"), () => Accept(applied)));
         apply = Ui.Button(T("Apply", "Применить"), () =>
         {
             if (apply!.IsEnabled && TryRead(out var range, out _))
-                ApplyRequested?.Invoke(range, instructionOptions.Visibility == Visibility.Visible ? instruction.Text.Trim() : null);
+                ApplyRequested?.Invoke(range);
         }, accent: true);
         apply.Margin = new Thickness(6, 0, 0, 0);
         ToolTipService.SetShowOnDisabled(apply, true);
         actions.Children.Add(apply);
         Children.Add(actions);
-        start.TextChanged += (_, _) => Validate();
-        end.TextChanged += (_, _) => Validate();
+        start.TextChanged += (_, _) =>
+        {
+            if (updating) return;
+            startMs = Parse(start.Text);
+            Validate();
+        };
+        end.TextChanged += (_, _) =>
+        {
+            if (updating) return;
+            endMs = Parse(end.Text);
+            followsRecordingEnd = endMs.HasValue && endMs == duration;
+            Validate();
+        };
         Accept(RecordingRange.Full);
 
         TextBox Marker(bool first, string label)
@@ -85,7 +83,7 @@ internal sealed class RecordingRangeEditor : StackPanel
             var group = new StackPanel { Margin = new Thickness(0, 0, 12, 4) };
             group.Children.Add(Ui.Detail(label));
             var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var box = new TextBox { Width = 100, VerticalContentAlignment = VerticalAlignment.Center };
+            var box = new TextBox { Width = 100, TextAlignment = TextAlignment.Right, VerticalContentAlignment = VerticalAlignment.Center };
             box.SetResourceReference(StyleProperty, "FragmentField");
             AutomationProperties.SetName(box, label);
             box.PreviewKeyDown += (_, e) =>
@@ -125,18 +123,10 @@ internal sealed class RecordingRangeEditor : StackPanel
     internal void Accept(RecordingRange range)
     {
         bool wasEditing = Editing;
-        if (wasEditing) savedInstruction = instruction.Text.Trim();
         applied = range;
         Visibility = Visibility.Collapsed;
-        instructionOptions.IsExpanded = false;
         Show(range);
         if (wasEditing) Closed?.Invoke();
-    }
-
-    internal void SetInstruction(string? value)
-    {
-        if (Editing) return;
-        instruction.Text = savedInstruction = value?.Trim() ?? "";
     }
 
     internal void SetSegments(IReadOnlyList<TranscriptSegment> value)
@@ -150,27 +140,38 @@ internal sealed class RecordingRangeEditor : StackPanel
 
     internal void SetDuration(long? value)
     {
-        bool atEnd = string.IsNullOrWhiteSpace(end.Text) || Parse(end.Text) == duration;
         duration = value;
-        if (atEnd && value.HasValue) end.Text = Format(value.Value);
+        if (followsRecordingEnd)
+        {
+            endMs = value;
+            ShowField(end, value);
+        }
         Validate();
     }
 
-    internal void SetAvailability(string? reason, bool summariesEnabled)
+    internal void SetAvailability(string? reason)
     {
         blockedReason = reason;
-        instructionOptions.Visibility = summariesEnabled ? Visibility.Visible : Visibility.Collapsed;
         Validate();
     }
 
     private void Show(RecordingRange range)
     {
-        updating = true;
-        start.Text = Format(range.StartMs);
-        end.Text = (range.EndMs ?? duration) is long until ? Format(until) : "";
-        updating = false;
+        startMs = range.StartMs;
+        endMs = range.EndMs ?? duration;
+        followsRecordingEnd = range.EndMs is null;
+        ShowField(start, startMs);
+        ShowField(end, endMs);
         PlaybackRange = range;
         Validate();
+    }
+
+    // Display whole seconds without quantizing the decoded audio, stored markers or utterance boundaries.
+    private void ShowField(TextBox field, long? milliseconds)
+    {
+        updating = true;
+        field.Text = milliseconds.HasValue ? Format(milliseconds.Value) : "";
+        updating = false;
     }
 
     internal void MoveHandle(bool first, long target)
@@ -178,7 +179,10 @@ internal sealed class RecordingRangeEditor : StackPanel
         if (!Editing || duration is not long total || total <= 0) return;
         var last = PlaybackRange.EndMs ?? total;
         long ms = first ? Math.Clamp(target, 0, last - 1) : Math.Clamp(target, PlaybackRange.StartMs + 1, total);
-        (first ? start : end).Text = Format(ms);
+        if (first) startMs = ms;
+        else { endMs = ms; followsRecordingEnd = ms == total; }
+        ShowField(first ? start : end, ms);
+        Validate();
     }
 
     private void Step(bool first, int direction)
@@ -235,10 +239,10 @@ internal sealed class RecordingRangeEditor : StackPanel
     {
         range = applied;
         why = "";
-        var from = Parse(start.Text);
-        var until = Parse(end.Text);
+        var from = startMs;
+        var until = endMs;
         if (from is null || (until is null && (duration.HasValue || !string.IsNullOrWhiteSpace(end.Text))))
-            why = T("Enter a time such as 0:04.5 or 1:02:15.", "Введите время, например 0:04,5 или 1:02:15.");
+            why = T("Enter a time such as 0:04 or 1:02:15.", "Введите время, например 0:04 или 1:02:15.");
         else if (until <= from)
             why = T("End must be later than start.", "Конец должен быть позже начала.");
         else if (duration is long total && (from >= total || until > total))
@@ -253,42 +257,23 @@ internal sealed class RecordingRangeEditor : StackPanel
 
     internal static long? Parse(string value)
     {
-        var parts = value.Trim().Replace(',', '.').Split(':');
-        if (parts.Length == 1)
-        {
-            var secondsOnly = parts[0].Split('.');
-            if (secondsOnly.Length > 2 || secondsOnly[0].Length == 0
-                || (secondsOnly.Length == 2 && secondsOnly[1].Length is < 1 or > 3)) return null;
-            if (!decimal.TryParse(parts[0], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var rawSeconds)
-                || rawSeconds > int.MaxValue / 1000m) return null;
-            return (long)(rawSeconds * 1000);
-        }
-        if (parts.Length is not (2 or 3)) return null;
-        if (!int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var leading)) return null;
-        long minutes = leading;
-        if (parts.Length == 3)
-        {
-            if (parts[1].Length != 2 || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var remainder)
-                || remainder >= 60) return null;
-            minutes = minutes * 60 + remainder;
-        }
-        var seconds = parts[^1].Split('.');
-        if (seconds.Length > 2 || seconds[0].Length != 2
-            || !int.TryParse(seconds[0], NumberStyles.None, CultureInfo.InvariantCulture, out var whole) || whole >= 60)
+        var parts = value.Trim().Split(':');
+        if (parts.Length > 3 || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var leading))
             return null;
-        var fraction = 0;
-        if (seconds.Length == 2 && (seconds[1].Length is < 1 or > 3 || !int.TryParse(seconds[1].PadRight(3, '0'),
-                NumberStyles.None, CultureInfo.InvariantCulture, out fraction))) return null;
-        var total = (minutes * 60 + whole) * 1000 + fraction;
-        return total <= int.MaxValue ? total : null;
+        long seconds = leading;
+        foreach (var component in parts.Skip(1))
+        {
+            if (component.Length != 2 || !int.TryParse(component, NumberStyles.None, CultureInfo.InvariantCulture, out var part)
+                || part >= 60) return null;
+            seconds = seconds * 60 + part;
+        }
+        return seconds <= int.MaxValue / 1000 ? seconds * 1000 : null;
     }
 
     internal static string Format(long milliseconds)
     {
         var seconds = milliseconds / 1000;
-        string clock = seconds >= 3600 ? $"{seconds / 3600}:{seconds / 60 % 60:00}:{seconds % 60:00}"
+        return seconds >= 3600 ? $"{seconds / 3600}:{seconds / 60 % 60:00}:{seconds % 60:00}"
             : $"{seconds / 60:00}:{seconds % 60:00}";
-        var fraction = (milliseconds % 1000).ToString("000", CultureInfo.InvariantCulture).TrimEnd('0');
-        return clock + CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator + (fraction.Length == 0 ? "0" : fraction);
     }
 }
