@@ -14,19 +14,19 @@ internal static class EventActions
         _ = StartAsync(settings, code, directory);
     }
 
-    internal static async Task StartAsync(AppSettings settings, string code, string directory)
+    internal static async Task StartAsync(AppSettings settings, string code, string directory, string? logPath = null)
     {
         var clock = Stopwatch.StartNew();
         var limit = TimeSpan.FromSeconds(settings.EventActionTimeoutSeconds is >= 1 and <= 600 ? settings.EventActionTimeoutSeconds : 5);
         var tasks = settings.EventActions.Where(action => action.Enabled && action.Events.Contains(code))
-            .Select(action => Task.Run(() => RunAsync(action, code, directory, clock, limit))).ToArray();
+            .Select(action => Task.Run(() => RunAsync(action, code, directory, clock, limit, logPath ?? Path.Combine(directory, "transcribe.log")))).ToArray();
         if (tasks.Length == 0) return;
         var remaining = limit - clock.Elapsed;
         if (remaining > TimeSpan.Zero)
             await Task.WhenAny(Task.WhenAll(tasks), Task.Delay(remaining)).ConfigureAwait(false);
     }
 
-    private static async Task RunAsync(EventActionSettings action, string code, string directory, Stopwatch clock, TimeSpan limit)
+    private static async Task RunAsync(EventActionSettings action, string code, string directory, Stopwatch clock, TimeSpan limit, string logPath)
     {
         try
         {
@@ -56,7 +56,7 @@ internal static class EventActions
             var remaining = limit - clock.Elapsed;
             if (remaining <= TimeSpan.Zero)
             {
-                await LogAsync(directory, action.Name, code, "timed out").ConfigureAwait(false);
+                await LogAsync(logPath, action.Name, code, "timed out").ConfigureAwait(false);
                 return;
             }
             using var timeout = new CancellationTokenSource(remaining);
@@ -65,22 +65,22 @@ internal static class EventActions
             catch (OperationCanceledException) when (timeout.IsCancellationRequested)
             {
                 if (!process.HasExited) process.Kill(entireProcessTree: true);
-                await LogAsync(directory, action.Name, code, "timed out").ConfigureAwait(false);
+                await LogAsync(logPath, action.Name, code, "timed out").ConfigureAwait(false);
                 return;
             }
             if (process.ExitCode != 0)
-                await LogAsync(directory, action.Name, code, $"exit code {process.ExitCode}").ConfigureAwait(false);
+                await LogAsync(logPath, action.Name, code, $"exit code {process.ExitCode}").ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException)
         {
-            await LogAsync(directory, action.Name, code, ex.Message).ConfigureAwait(false);
+            await LogAsync(logPath, action.Name, code, ex.Message).ConfigureAwait(false);
         }
     }
 
-    private static async Task LogAsync(string directory, string name, string code, string reason)
+    private static async Task LogAsync(string logPath, string name, string code, string reason)
     {
         await LogGate.WaitAsync().ConfigureAwait(false);
-        try { await File.AppendAllTextAsync(Path.Combine(directory, "transcribe.log"),
+        try { await File.AppendAllTextAsync(logPath,
             $"{DateTimeOffset.UtcNow:O} {name} ({code}): {reason}{Environment.NewLine}").ConfigureAwait(false); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Trace.WriteLine(ex.Message); }
         finally { LogGate.Release(); }

@@ -95,6 +95,7 @@ only values that differ from the defaults. A compact example:
   `verbemo mcp [--output-dir <private-client-directory>]` stdio bridge reads
   these settings; it does not start the app. See [MCP connections](mcp.md).
 - `event_action_timeout_seconds` sets a shared deadline for all actions triggered by one event. The default is 5 seconds. Enter a whole number from 1 to 600 or clear the field to restore the default. Above 20 seconds the application may become unstable. Expired scripts are stopped.
+- `meeting.before_delete` runs after confirmation and the Undo period, while the meeting is still readable. Deletion continues as soon as the scripts finish or their shared deadline expires, regardless of exit status. Failures for this event go to `event-actions.log` beside the application settings, so the log survives deletion. Other script failures go to the meeting’s `transcribe.log`.
 - In **Settings → Recording → Event actions**, add an action, enter its name and script path, select one or more events, and save. Select a row to edit it. Use its switch to pause or resume it, or the trash button to delete it after confirmation. Multiple actions can subscribe to the same event.
 - On macOS, `event_actions` contains named scripts. A script subscribed to `summary.ready` receives the event code and meeting folder as two arguments after the new summary is saved. The old `on_stop` command is ignored.
 - `transcription.*` covers `enabled`, `engine`, `cloud`, `local_engine`, `model`, and `language`.

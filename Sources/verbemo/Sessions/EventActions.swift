@@ -46,6 +46,8 @@ struct EventAction: Codable, Equatable, Sendable {
         let seconds = timeout(Config.value(.eventActionTimeout, in: config)) ?? 5
         let deadline = DispatchTime.now() + .seconds(seconds)
         let actions = decode(Config.value(.eventActions, in: config)) ?? []
+        let logDirectory = event == "meeting.before_delete" ? Home.current.configDirectory : directory
+        let logFile = event == "meeting.before_delete" ? "event-actions.log" : "transcribe.log"
         for action in actions where action.enabled && action.events.contains(event) {
             group.enter()
             Task(priority: .utility) {
@@ -58,11 +60,11 @@ struct EventAction: Codable, Equatable, Sendable {
                         arguments: [event, directory.path], input: Data(), timeout: remaining,
                         currentDirectory: directory)
                     if result.status != 0 {
-                        appendSessionLog("\(action.name) (\(event)) exited with status \(result.status)", to: directory)
+                        appendSessionLog("\(action.name) (\(event)) exited with status \(result.status)", to: logDirectory, file: logFile)
                     }
                 } catch {
                     let reason = (error as? URLError)?.code == .timedOut ? "timed out" : error.localizedDescription
-                    appendSessionLog("\(action.name) (\(event)): \(reason)", to: directory)
+                    appendSessionLog("\(action.name) (\(event)): \(reason)", to: logDirectory, file: logFile)
                 }
             }
         }

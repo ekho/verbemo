@@ -84,7 +84,8 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         processing = new ProcessingCoordinator(() => Settings, () => !ConfigUnreadable, secrets, models, httpClient, analytics);
         Deletions = new SessionDeletionController(processing.TryReserveIdleSession, directory =>
             Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(directory, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
-                Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin));
+                Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin),
+            beforeRecycle: directory => EventActions.StartAsync(Settings, "meeting.before_delete", directory, Path.Combine(DataDirectory, "event-actions.log")));
         Deletions.Changed += (_, _) => SessionsChanged?.Invoke(this, EventArgs.Empty);
         Deletions.Failed += (_, error) => Notify("Verbemo", error.Message, NotificationKind.Error);
         liveTranscription = new LiveTranscriptionCoordinator(capture, models, () => Settings);
