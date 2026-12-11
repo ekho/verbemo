@@ -122,7 +122,7 @@ public sealed class RetranscriptionTests
                 Assert.Equal(1d, engine.DurationSeconds, 3);
                 Assert.Equal(RecordingRange.Full, RecordingRange.Read(directory));
                 Assert.Equal(originalBytes, await File.ReadAllBytesAsync(source));
-                Assert.DoesNotContain(instruction, prompts.Last());
+                Assert.Contains(instruction, prompts.Last());
                 var archive = (await TranscriptVersions.ReadAsync(directory)).Where(version => !version.IsCurrent);
                 Assert.Contains(archive, version => TranscriptionRequest.ReadApplied(version.Directory)?.Range == selected);
             }

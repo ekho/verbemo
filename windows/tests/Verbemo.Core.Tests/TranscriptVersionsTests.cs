@@ -42,6 +42,39 @@ public sealed class TranscriptVersionsTests
         Assert.True(versions[2].IsCurrent);
     }
 
+    [Fact]
+    public async Task Legacy_ranged_history_survives_when_the_first_full_source_is_created_later()
+    {
+        using var temp = new TemporaryDirectory();
+        var legacy = new TranscriptDocument("whisper", "tiny", DateTimeOffset.UtcNow.AddHours(-2),
+            [new(400, 800, "Legacy fragment")]) { Request = new("whisper", new(400, 800)) };
+        await TranscriptWriter.WriteAsync(temp.Path, "Meeting", legacy);
+        await TranscriptVersions.ArchiveCurrentAsync(temp.Path);
+        var full = legacy with { CreatedAt = legacy.CreatedAt.AddHours(1), Request = null,
+            Segments = [new(0, 1000, "Full recording")] };
+        await TranscriptWriter.WriteAsync(temp.Path, "Meeting", full);
+        await TranscriptVersions.ArchiveCurrentAsync(temp.Path);
+        await TranscriptWriter.WriteAsync(temp.Path, "Meeting", legacy with { CreatedAt = DateTimeOffset.UtcNow,
+            Request = new("whisper", new(400, 800), FragmentId: Guid.NewGuid(), Plan: FragmentPlan.Recognize) });
+
+        var versions = await TranscriptVersions.ReadAsync(temp.Path);
+        Assert.Equal(3, versions.Count);
+        Assert.Equal(full.CreatedAt, versions[0].CreatedAt);
+        Assert.Equal(legacy.CreatedAt, versions[1].CreatedAt);
+        Assert.True(versions[2].IsCurrent);
+        Assert.Equal(versions[0], await RecordingFragments.FullSourceAsync(temp.Path));
+    }
+
+    [Fact]
+    public async Task Untimed_legacy_words_require_audio_recognition_for_partial_ranges()
+    {
+        using var temp = new TemporaryDirectory();
+        await TranscriptWriter.WriteAsync(temp.Path, "Meeting", new("whisper", "tiny", DateTimeOffset.UtcNow,
+            [new(0, 0, "Local engine returned all words without timestamps")]));
+        Assert.Equal((FragmentPlan.Recognize, true), await RecordingFragments.PlanAsync(temp.Path, new(200, 400)));
+        Assert.Equal((FragmentPlan.Reuse, false), await RecordingFragments.PlanAsync(temp.Path, RecordingRange.Full));
+    }
+
     [Theory]
     [InlineData(null, ProcessingStep.Pending)]
     [InlineData("transcribe.deferred", ProcessingStep.Deferred)]

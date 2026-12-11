@@ -119,7 +119,7 @@ actor TranscriptionCoordinator {
     /// on_stop hook still fires — it just gets an untranscribed folder.
     func enqueue(_ sessionDir: URL) {
         guard operations.isAccepting else { return }
-        guard Config.transcriptionEnabled() else {
+        guard Config.transcriptionEnabled() || RecordingFragments.canRunWithoutASR(in: sessionDir) else {
             guard let ticket = try? operations.register(session: sessionDir, kind: .archive) else { return }
             recordingArchives += 1
             Task {
@@ -139,7 +139,7 @@ actor TranscriptionCoordinator {
     }
 
     private func requeueHeldBack() {
-        guard !draining else { return }
+        guard !draining, Config.transcriptionEnabled() else { return }
         let held = heldBack
         heldBack = []
         let pending = held.filter { !isQueued($0) }.compactMap { dir -> Queued? in
@@ -201,7 +201,7 @@ actor TranscriptionCoordinator {
     func resumePending(root: URL) {
         // A config that cannot be read holds the queue — see `Config.Unreadable`.
         // The app offers the folder again once the file is fixed.
-        guard operations.isAccepting, Config.unreadableReason == nil, Config.transcriptionEnabled() else { return }
+        guard operations.isAccepting, Config.unreadableReason == nil else { return }
         requeueHeldBack()
         if !draining { cancelledInDrain = [] }
         if draining {
@@ -216,7 +216,8 @@ actor TranscriptionCoordinator {
         let cancelling = Set(operations.snapshot().filter { $0.state == .cancelling }.compactMap { $0.session.map(Self.identity) })
         let pending = Self.pendingSessions(in: root).filter {
             let identity = Self.identity(of: $0)
-            return !cancelledInDrain.contains(identity) && !cancelling.contains(identity)
+            return (Config.transcriptionEnabled() || RecordingFragments.canRunWithoutASR(in: $0))
+                && !cancelledInDrain.contains(identity) && !cancelling.contains(identity)
         }
         for dir in pending { add(dir) }
         if !pending.isEmpty {
@@ -242,6 +243,7 @@ actor TranscriptionCoordinator {
             .filter {
                 (!fm.fileExists(atPath: $0.appendingPathComponent("transcript.json").path)
                     || TranscriptVersions.isRequested($0)
+                    || SessionState.value($0, RecordingFragments.pendingKey) != nil
                     || fm.fileExists(atPath: $0.appendingPathComponent(
                         TranscriptVersions.journalDirectory).path)
                     || (DiarizationState.read($0).map {
@@ -493,6 +495,41 @@ actor TranscriptionCoordinator {
     /// One session from end to end: the transcript, then the banner and the
     /// hook that say it happened.
     private func transcribeAndAnnounce(_ dir: URL) async throws {
+        try Config.requireReadable()
+        var attemptedPostProcessing = false
+        while let request = try RecordingFragments.pending(in: dir) {
+            try Task.checkCancellation()
+            try SessionClaim.acquire(dir, stage: .transcribe)
+            let next: RecordingFragments.Next
+            do {
+                defer { SessionClaim.release(dir) }
+                try TranscriptVersions.recover(dir)
+                guard let pending = try RecordingFragments.pending(in: dir),
+                      pending.fragmentID == request.fragmentID else { return }
+                next = try RecordingFragments.prepare(pending, in: dir)
+            }
+            switch next {
+            case .complete:
+                return
+            case .finishPublishedTranscript:
+                guard !attemptedPostProcessing else { return }
+                if DiarizationState.persisted(in: dir).isFinal {
+                    await PostProcessor.finish(dir, stopHook: onStop)
+                } else {
+                    try await processTranscriptStage(dir)
+                }
+                attemptedPostProcessing = true
+            case .processRequest:
+                guard Config.transcriptionEnabled() || RecordingFragments.canRunWithoutASR(in: dir) else { return }
+                try await processTranscriptStage(dir)
+                attemptedPostProcessing = true
+            }
+            if try RecordingFragments.pending(in: dir) == nil { return }
+        }
+        try await processTranscriptStage(dir)
+    }
+
+    private func processTranscriptStage(_ dir: URL) async throws {
         try Task.checkCancellation()
         // Before the claim and before the engine: nothing about this session
         // is decided while the answers are in a file that cannot be read.
@@ -516,7 +553,7 @@ actor TranscriptionCoordinator {
             return
         }
         var fallbackUsed = false
-        let engine: TranscriptionEngine
+        let engine: TranscriptionEngine?
         do {
             engine = try await transcribe(dir)
         } catch let done as AlreadyTranscribed {
@@ -554,12 +591,14 @@ actor TranscriptionCoordinator {
         // Outside `transcribe` rather than at the end of it because both take
         // the session's claim, and a claim held while asking for a second one
         // would refuse itself.
-        Analytics.track(.transcriptFinished, [
-            .engine: .text(engine.name),
-            .model: .text(AnalyticsCatalogue.transcriptionModel(
-                engine: engine.name, provenance: engine.model)),
-            .fallbackUsed: .flag(fallbackUsed),
-        ])
+        if let engine {
+            Analytics.track(.transcriptFinished, [
+                .engine: .text(engine.name),
+                .model: .text(AnalyticsCatalogue.transcriptionModel(
+                    engine: engine.name, provenance: engine.model)),
+                .fallbackUsed: .flag(fallbackUsed),
+            ])
+        }
         var updatedSpeakers = false
         let state = DiarizationState.read(dir)
         if let state, !state.isFinal {
@@ -1170,7 +1209,9 @@ actor TranscriptionCoordinator {
                         DiarizationArtifacts.asrFile: try DiarizationArtifacts.encode(finalASR)],
                     metadata: [DiarizationState.key:
                         try JSONSerialization.jsonObject(with: DiarizationArtifacts.encode(state))],
-                    preserveRemoteNames: false)
+                    preserveRemoteNames: false,
+                    // During Apply the ASR candidate and its speaker pass are a single version.
+                    archivePrevious: try RecordingFragments.pending(in: dir) == nil)
             } catch {
                 state.status = .partial
                 state.reason = "could not publish speaker result: \(error)"
@@ -1197,7 +1238,7 @@ actor TranscriptionCoordinator {
     @discardableResult
     private func transcribe(
         _ dir: URL, with given: TranscriptionEngine? = nil
-    ) async throws -> TranscriptionEngine {
+    ) async throws -> TranscriptionEngine? {
         // The one place both routes into transcription meet: the app draining
         // its queue and `verbemo process` given a folder by hand. Claiming here,
         // before an engine is prepared and long before anything is uploaded,
@@ -1220,9 +1261,15 @@ actor TranscriptionCoordinator {
             throw AlreadyTranscribed()
         }
 
-        let recordedMeta = try SessionMeta.read(from: dir)
         let replacingTranscript = TranscriptVersions.isRequested(dir)
         let request = try TranscriptVersions.readRequest(dir)
+        if let request, try RecordingFragments.commitReusableSegments(request, in: dir) {
+            return nil
+        }
+        if request?.fragmentID != nil, !Config.transcriptionEnabled() {
+            throw PostProcessor.Refusal.transcriptionOff
+        }
+        let recordedMeta = try SessionMeta.read(from: dir)
         let range: RecordingRange?
         if let request { range = request.range }
         else { range = try TranscriptVersions.appliedRange(in: dir) }

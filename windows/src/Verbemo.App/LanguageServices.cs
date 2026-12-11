@@ -495,8 +495,12 @@ public static class SpeakerFile
 public sealed class SummaryService(LanguageModels models, Func<AppSettings> settings)
 {
     public async Task<LanguageModelAnswer> GenerateAsync(string sessionDirectory, string transcriptMarkdown,
-        CancellationToken cancellationToken, string? additionalInstruction = null)
+        CancellationToken cancellationToken, string? additionalInstruction = null, string? meetingDirectory = null)
     {
+        var meeting = meetingDirectory ?? sessionDirectory;
+        if (additionalInstruction is not null)
+            await MeetingSummaryInstruction.WriteAsync(meeting, additionalInstruction, cancellationToken).ConfigureAwait(false);
+        var instruction = MeetingSummaryInstruction.Read(meeting);
         var current = settings().Summary;
         var template = string.IsNullOrWhiteSpace(current.Template) ? SummaryTemplate.Default : current.Template;
         var language = string.IsNullOrWhiteSpace(current.Language)
@@ -506,10 +510,10 @@ public sealed class SummaryService(LanguageModels models, Func<AppSettings> sett
         var chunks = SummaryChunker.Split(transcriptMarkdown);
         var scopeRule = "";
         var closingInstruction = "";
-        if (!string.IsNullOrWhiteSpace(additionalInstruction))
+        if (instruction.Length != 0)
         {
             scopeRule = "\nApply the user's final instructions to every section. They determine which facts belong in the summary, even if the template asks for all decisions or tasks. Silently omit excluded topics.";
-            closingInstruction = "\n\n---\nUser instructions for this summary:\n" + additionalInstruction.Trim();
+            closingInstruction = "\n\n---\nUser instructions for this summary:\n" + instruction;
         }
         var partial = new List<LanguageModelAnswer>();
         foreach (var chunk in chunks)

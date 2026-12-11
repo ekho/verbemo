@@ -10,14 +10,13 @@ struct MeetingPlaybackTests {
         let recordings = try TestRecordings()
         defer { recordings.remove() }
         let dir = try recordings.session("2026-11-30-120000-range", seconds: 5)
-        let archiveRange = RecordingRange(startMs: 500, endMs: 2_000)
-        try TranscriptVersions.Request(engine: "whisper", diarization: nil, range: archiveRange,
-                                      summaryInstruction: "Только решения.").write(to: dir)
         try TranscriptVersions.commit(.init(engine: "whisper", model: "fixture", created_at: "2026-11-30T12:00:00Z",
-            segments: [.init(speaker: "me", start_ms: 500, end_ms: 1500, text: "Старая версия.")]), to: dir)
-        try TranscriptVersions.Request(engine: "whisper", diarization: nil).write(to: dir)
+            segments: [.init(speaker: "me", start_ms: 500, end_ms: 1_500, text: "Первая реплика."),
+                       .init(speaker: "me", start_ms: 2_000, end_ms: 4_000, text: "Вторая реплика.")]), to: dir)
+        try TranscriptVersions.Request(engine: "whisper", diarization: nil,
+                                      range: .init(startMs: 2_000, endMs: 4_000)).write(to: dir)
         try TranscriptVersions.commit(.init(engine: "whisper", model: "fixture", created_at: "2026-11-30T12:10:00Z",
-            segments: [.init(speaker: "me", start_ms: 0, end_ms: 4_000, text: "Новая версия.")]), to: dir)
+            segments: [.init(speaker: "me", start_ms: 2_000, end_ms: 4_000, text: "Вторая реплика.")]), to: dir)
         let app = ApplicationWindow()
         let library = MeetingLibraryController(root: recordings.root, hostWindow: app.panel)
         app.libraryProvider = { library }
@@ -50,49 +49,48 @@ struct MeetingPlaybackTests {
             try activate(toggle)
         }
         try #require(toggle.isEnabled)
+        let instructions = player.summaryInstructionSection
+        let disclosure = try #require(instructions.allDescendants.first { $0.identifier?.rawValue == "playback.instruction.toggle" } as? NSButton)
+        try activate(disclosure)
+        instructions.instruction.field.stringValue = "Пропусти обсуждение ужина."
+        instructions.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: instructions.instruction.field))
         try openEditor()
         let editor = player.rangeEditor
         try #require(!editor.isHidden)
-        #expect(editor.start.stringValue == "00:00")
-        #expect(editor.end.stringValue == "00:05")
-        editor.instruction.field.stringValue = "Черновик"
+        #expect(MeetingRangeEditor.milliseconds(editor.start.stringValue) == 2_000)
+        #expect(MeetingRangeEditor.milliseconds(editor.end.stringValue) == 4_000)
         let versions = try #require(library.contentView.allDescendants.first { $0.identifier?.rawValue == "transcript-versions" } as? NSPopUpButton)
         versions.selectItem(at: 0)
         #expect(versions.sendAction(versions.action, to: versions.target))
-        #expect(editor.isHidden)
-        try openEditor()
-        #expect(editor.start.stringValue == "00:00.500")
-        #expect(editor.end.stringValue == "00:02")
-        #expect(editor.instruction.field.stringValue == "Только решения.")
-        versions.selectItem(at: 1)
-        #expect(versions.sendAction(versions.action, to: versions.target))
-        #expect(editor.isHidden)
-        try openEditor()
-        #expect(editor.instruction.field.stringValue.isEmpty)
-        #expect(try button("playback.range.mark.start").accessibilityLabel() == "Поставить начало в текущую позицию плеера")
-        let slider = try #require(player.allDescendants.first { $0.identifier?.rawValue == "playback.timeline" } as? NSSlider)
-        slider.doubleValue = 1.25
-        try activate(button("playback.range.mark.start"))
-        #expect(editor.start.stringValue == "00:01.250")
-        editor.end.stringValue = "00:01"
-        editor.controlTextDidChange(.init(name: .init("test")))
+        if editor.isHidden { try openEditor() }
+        #expect(MeetingRangeEditor.milliseconds(editor.start.stringValue) == 2_000)
+        #expect(MeetingRangeEditor.milliseconds(editor.end.stringValue) == 4_000)
+        try activate(button("playback.range.start.previous"))
+        #expect(editor.validatedBounds?.startMs == 500)
+        editor.end.stringValue = "0:00,1"
+        editor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: editor.end))
         #expect(!editor.apply.isEnabled)
-        #expect(!editor.feedback.isHidden)
-        try activate(button("playback.range.reset"))
-        #expect(editor.start.stringValue == "00:00")
-        #expect(editor.end.stringValue == "00:05")
-        editor.start.stringValue = "0:01.250"
-        editor.end.stringValue = "0:04"
-        editor.controlTextDidChange(.init(name: .init("test")))
-        editor.instruction.field.stringValue = "Пропусти обсуждение ужина."
+        editor.end.stringValue = "0:01"
+        editor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: editor.end))
+        #expect(editor.apply.isEnabled)
+        #expect(editor.feedback.stringValue.contains("повторная расшифровка"))
+        try activate(editor.apply)
+        for _ in 0..<150 where app.panel.attachedSheet == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let confirmation = try #require(app.panel.attachedSheet)
+        app.panel.endSheet(confirmation, returnCode: .alertSecondButtonReturn)
+        for _ in 0..<150 where !editor.apply.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(queued.isEmpty)
+        #expect(MeetingRangeEditor.milliseconds(editor.end.stringValue) == 1_000)
+        try activate(button("playback.range.end.next"))
+        #expect(editor.validatedBounds?.endMs == 1_500)
         #expect(editor.apply.isEnabled)
         #expect(editor.feedback.isHidden)
-        #expect(!editor.instruction.isHidden)
+        #expect(!instructions.instruction.isHidden)
         #expect(queued.isEmpty)
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             app.panel.appearance = NSAppearance(named: appearance)
             app.panel.contentView?.layoutSubtreeIfNeeded()
-            for control: NSView in [editor.start, editor.end, editor.apply, editor.instruction.field] {
+            for control: NSView in [editor.start, editor.end, editor.apply] {
                 let rect = control.convert(control.bounds, to: player)
                 #expect(rect.width > 0 && rect.minX >= 0 && rect.maxX <= player.bounds.width + 1)
             }
@@ -107,22 +105,59 @@ struct MeetingPlaybackTests {
         for _ in 0..<100 where queued.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(app.panel.attachedSheet == nil)
         #expect(queued.map { $0.resolvingSymlinksInPath().path } == [dir.resolvingSymlinksInPath().path])
-        let request = try #require(try TranscriptVersions.readRequest(dir))
-        #expect(request.range == RecordingRange(startMs: 1_250, endMs: 4_000))
+        let request = try #require(try RecordingFragments.pending(in: dir))
+        #expect(request.range == RecordingRange(startMs: 500, endMs: 1_500))
+        #expect(request.fragmentPlan == .reuseSegments)
+        #expect(try RecordingFragments.markers(in: dir) == request.range)
         #expect(request.summaryInstruction == "Пропусти обсуждение ужина.")
     }
 
-    @Test(.speaking(.english)) func rangeDisclosesPossibleCloudRouteForAutomaticAndIntelTranscription() {
-        #expect(MeetingLibraryController.rangeAudioDestination(engine: "auto", cloud: "assemblyai", supportsLocalModels: true)
-            .contains("on this Mac or via AssemblyAI in the cloud"))
-        #expect(MeetingLibraryController.rangeAudioDestination(engine: "whisper", cloud: "openai", supportsLocalModels: false)
-            .contains("OpenAI in the cloud"))
+    @Test(.freshHome(config: #"{"summary":{"backend":"codex-cli"},"transcription":{"enabled":true,"engine":"whisper","diarization":{"enabled":false}}}"#), .speaking(.russian))
+    func missingFullVersionRequiresConsentBeforeSavingOrQueuingTheFragment() async throws {
+        let recordings = try TestRecordings()
+        defer { recordings.remove() }
+        let dir = try recordings.session("2026-12-11-120000-full-first", seconds: 5)
+        let app = ApplicationWindow()
+        let library = MeetingLibraryController(root: recordings.root, hostWindow: app.panel)
+        app.libraryProvider = { library }
+        app.navigate(.allMeetings)
+        var queued = 0
+        library.onRetranscribe = { _ in queued += 1 }
+        defer {
+            _ = app.stopForTermination()
+            _ = library.stopForTermination()
+        }
+        try #require(await library.reveal(dir))
+        let player = try #require(library.contentView.allDescendants.compactMap { $0 as? MeetingPlaybackView }.first)
+        await player.settled()
+        let scissors = try #require(player.allDescendants.first { $0.identifier?.rawValue == "playback.range" } as? NSButton)
+        scissors.state = .on
+        try #require(scissors.sendAction(scissors.action, to: scissors.target))
+        let editor = player.rangeEditor
+        editor.start.stringValue = "0:01"
+        editor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: editor.start))
+        editor.end.stringValue = "0:03"
+        editor.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: editor.end))
+        try #require(editor.apply.isEnabled)
+        try #require(editor.apply.sendAction(editor.apply.action, to: editor.apply.target))
+        for _ in 0..<150 where app.panel.attachedSheet == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let sheet = try #require(app.panel.attachedSheet)
+        #expect(sheet.contentView?.allDescendants.compactMap { $0 as? NSButton }
+            .contains { $0.title == "Расшифровать всю запись и создать фрагмент" } == true)
+        #expect(try RecordingFragments.pending(in: dir) == nil)
+        #expect(try RecordingFragments.markers(in: dir) == nil)
+        app.panel.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        for _ in 0..<150 where queued == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(queued == 1)
+        let pending = try #require(try RecordingFragments.pending(in: dir))
+        #expect(pending.fragmentPlan == .needsFullTranscript)
+        #expect(try RecordingFragments.markers(in: dir) == RecordingRange(startMs: 1_000, endMs: 3_000))
     }
 
     @Test func rangeTimeAcceptsLongMeetingsAndRejectsMalformedValues() {
-        #expect(MeetingRangeEditor.milliseconds("1:02:30,75") == 3_750_750)
-        #expect(MeetingRangeEditor.time(3_750_750) == "1:02:30.750")
-        for value in ["", ":12", "1:60", "-1", "1.2.3", "1:02:03:04", String(repeating: "9", count: 40)] {
+        #expect(MeetingRangeEditor.milliseconds("1:02:30") == 3_750_000)
+        #expect(MeetingRangeEditor.time(3_750_750) == "1:02:30")
+        for value in ["", "0:01,3", "2.5", ":12", "1:60", "-1", "1.2.3", "1:02:03:04", String(repeating: "9", count: 40)] {
             #expect(MeetingRangeEditor.milliseconds(value) == nil)
         }
     }

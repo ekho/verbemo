@@ -65,6 +65,7 @@ enum PostProcessor {
         }
 
         guard exists("transcript.json"), !TranscriptVersions.isRequested(dir),
+              RecordingFragments.permitsPostProcessing(in: dir, metadata: meta),
               DiarizationState.persisted(in: dir).isFinal
         else { return Work() }
 
@@ -127,6 +128,7 @@ enum PostProcessor {
         defer { SessionClaim.release(root) }
         let transcript = try validate()
         try Task.checkCancellation()
+        if let instruction = request?.additionalInstruction { try MeetingSummaryInstruction.save(instruction, in: root) }
         if request != nil {
             // A one-run destination must never become a configured background retry.
             try SessionState.amend(dir, with: [SessionState.Key.summaryManual: true])
@@ -144,13 +146,14 @@ enum PostProcessor {
         let names = SpeakerNames.read(from: dir)
         ProcessingOperations.shared.stage(.summary, artifactDirectory: dir)
         defer { ProcessingOperations.shared.stage(.postProcessing, artifactDirectory: dir) }
-        let generated = await Summarizer.summarize(transcript: transcript.named(with: names), context: context, into: dir, request: request)
+        let generated = await Summarizer.summarize(transcript: transcript.named(with: names), context: context, into: dir, request: request, meeting: root)
         guard generated != nil else {
             try Task.checkCancellation()
             throw SummaryRegenerationError.unavailable(localised(
                 "The summary could not be regenerated. The previous summary is preserved; see the session log.",
                 "Не удалось перегенерировать сводку. Предыдущая сводка сохранена; подробности в журнале встречи."))
         }
+        try RecordingFragments.finishIfSummarized(in: dir)
     }
 
     /// Run whatever is outstanding for one session. Returns what it did.
@@ -298,7 +301,8 @@ enum PostProcessor {
             throw SummaryRegenerationError.unavailable("A finished transcript is required before post-processing.")
         }
 
-        let work = try await finishClaimed(dir, policy: policy, retryFailed: retryFailed)
+        let work = try await finishClaimed(dir, meeting: root, policy: policy, retryFailed: retryFailed)
+        try RecordingFragments.finishIfSummarized(in: dir)
         if let stopHook {
             await StopHook.fireWhileClaimedIfOwed(dir, command: stopHook)
             try Task.checkCancellation()
@@ -306,7 +310,7 @@ enum PostProcessor {
         return work
     }
 
-    private static func finishClaimed(_ dir: URL, policy: Policy, retryFailed: Bool) async throws -> Work {
+    private static func finishClaimed(_ dir: URL, meeting: URL, policy: Policy, retryFailed: Bool) async throws -> Work {
         let work = outstanding(dir, policy: policy, retryFailed: retryFailed)
         guard !work.isEmpty else { return work }
 
@@ -350,7 +354,7 @@ enum PostProcessor {
             // The summarizer reads speaker labels straight off the segments,
             // so hand it a renamed copy rather than a note about the names.
             let generated = await Summarizer.summarize(
-                transcript: transcript.named(with: names), context: context, into: dir
+                transcript: transcript.named(with: names), context: context, into: dir, meeting: meeting
             )
             if generated == nil {
                 ProcessingOperations.shared.reportFailure(localised(
@@ -551,6 +555,13 @@ enum PostProcessor {
         // the transcription it had cleared them for. A process started with
         // the file broken has no settings of its own to fall back on either.
         if let configProblem { return .refuse(.configUnreadable(configProblem)) }
+        if SessionState.value(item.dir, RecordingFragments.pendingKey) != nil {
+            if !RecordingFragments.canRunWithoutASR(in: item.dir) {
+                guard transcriptionEnabled else { return .refuse(.transcriptionOff) }
+                if let obstacle = obstacleToTranscribing(item.dir) { return .refuse(.cannotTranscribe(obstacle)) }
+            }
+            return .transcribe(clearingFirst: true)
+        }
         if item.transcript == .done, !again { return .finish }
 
         guard transcriptionEnabled else { return .refuse(.transcriptionOff) }
@@ -577,7 +588,21 @@ enum PostProcessor {
                 appendSessionLog("can't replace unreadable saved diarization request", to: dir)
                 return false
             }
+            if try RecordingFragments.pending(in: dir) != nil {
+                // Finish processing (and process --again) retries the confirmed intent.
+                // A new engine/range from another action must not substitute for it.
+                guard request == nil else { return false }
+                try SessionState.amend(dir, with: [SessionState.Key.transcriptionFailed: nil,
+                    SessionState.Key.transcriptionAttempts: nil, SessionState.Key.transcriptionDeferred: nil,
+                    SessionState.Key.summaryStatus: nil, SessionState.Key.summaryFailedFor: nil,
+                    SessionState.Key.summaryDeferrals: nil])
+                return true
+            }
             let choice = try request ?? .repeating(in: dir, engine: EngineResolver.configuredEngine(for: dir))
+            if choice.fragmentID != nil {
+                try RecordingFragments.queue(choice, in: dir)
+                return true
+            }
             try choice.write(to: dir)
             try SessionState.amend(dir, with: [
                 SessionState.Key.transcriptionFailed: nil,

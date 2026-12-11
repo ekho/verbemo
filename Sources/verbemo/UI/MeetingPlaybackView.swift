@@ -17,7 +17,22 @@ final class MeetingPlaybackView: JournalSurface {
     private var contentTrailing: NSLayoutConstraint?
     private var savedRange: RecordingRange?
     private var markerVersion: String?
-    private let timeline = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
+    private let waveform = MeetingWaveform()
+    private let axisEnd = StudioStyle.caption("00:00")
+    private let savedLabel = StudioStyle.caption("")
+    let summaryInstructionSection = MeetingSummaryInstructionSection()
+    var onSummaryInstructionChange: ((String) -> Void)? {
+        get { summaryInstructionSection.onChange }
+        set { summaryInstructionSection.onChange = newValue }
+    }
+    var summaryInstruction: String? {
+        let text = summaryInstructionSection.instruction.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+    func configureSummaryInstruction(_ value: String?, meetingID: String, enabled: Bool) {
+        summaryInstructionSection.configure(value, meetingID: meetingID, enabled: enabled)
+    }
+    private var sampling: Task<Void, Never>?
     private let time = NSTextField(labelWithString: "00:00 / 00:00")
     private let volume = NSSlider(value: 1, minValue: 0, maxValue: 1, target: nil, action: nil)
     private let speed = NSPopUpButton()
@@ -49,17 +64,8 @@ final class MeetingPlaybackView: JournalSurface {
         stop.setAccessibilityLabel(stop.toolTip)
         stop.widthAnchor.constraint(equalToConstant: 30).isActive = true
         stop.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        let timelineCell = RecordingRangeSliderCell()
-        timeline.cell = timelineCell
-        timeline.minValue = 0
-        timeline.maxValue = 1
-        timeline.target = self
-        timeline.action = #selector(seek)
-        timeline.isContinuous = true
-        timeline.identifier = .init("playback.timeline")
-        timeline.setAccessibilityLabel(localised("Meeting position", "Позиция во встрече"))
-        timeline.setContentHuggingPriority(.init(1), for: .horizontal)
-        timeline.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        waveform.onSeek = { [weak self] value in self?.seek(to: Double(value) / 1000) }
+        waveform.onMove = { [weak self] edge, value in self?.rangeEditor.move(edge, to: value) }
         time.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         time.textColor = StudioStyle.muted
         volume.controlSize = .small
@@ -86,27 +92,32 @@ final class MeetingPlaybackView: JournalSurface {
         rangeToggle.action = #selector(toggleRangeEditor)
         updateRangeLabel()
         rangeEditor.isHidden = true
-        rangeEditor.positionMs = { [weak self] in
-            guard let self else { return 0 }
-            return Int((timeline.doubleValue * 1000).rounded())
-        }
+        rangeEditor.onCancel = { [weak self] in self?.closeRangeEditor() }
         rangeEditor.onRangeChange = { [weak self] draft in
-            guard let self else { return }
-            showMarkers(rangeEditor.isHidden ? savedRange : draft)
+            guard let self, !rangeEditor.isHidden, waveform.range != draft else { return }
+            showMarkers(draft)
         }
-        let row = NSStackView(views: [play, stop, timeline, time, speaker, volume, speed, rangeToggle])
-        row.spacing = 8
+        let row = NSStackView(views: [play, stop, rangeToggle, time, NSView(), speaker, volume, speed])
+        row.spacing = 5
+        let axis = NSStackView(views: [StudioStyle.caption("00:00"), NSView(), axisEnd])
+        savedLabel.lineBreakMode = .byTruncatingTail
+        savedLabel.identifier = .init("playback.range.saved")
+        savedLabel.isHidden = true
         message.font = .systemFont(ofSize: 11)
         message.textColor = StudioStyle.muted
         message.identifier = .init("playback.message")
         message.lineBreakMode = .byTruncatingTail
-        content.addArrangedSubview(row)
+        for view in [waveform, axis, row, savedLabel] as [NSView] {
+            content.addArrangedSubview(view)
+        }
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 8
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
         NSLayoutConstraint.activate([
+            axis.widthAnchor.constraint(equalTo: content.widthAnchor),
+            waveform.widthAnchor.constraint(equalTo: content.widthAnchor),
             row.widthAnchor.constraint(equalTo: content.widthAnchor),
             content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             content.topAnchor.constraint(equalTo: topAnchor, constant: 8),
@@ -117,7 +128,7 @@ final class MeetingPlaybackView: JournalSurface {
         refreshControls()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { loading?.cancel(); ticking?.cancel() }
+    deinit { loading?.cancel(); ticking?.cancel(); sampling?.cancel() }
 
     static func sources(in dir: URL) -> [Source] {
         let meta = SessionState.read(dir) ?? [:]
@@ -173,12 +184,12 @@ final class MeetingPlaybackView: JournalSurface {
         return item
     }
 
-    func setRange(_ range: RecordingRange?, instruction: String?, versionID: String, blocker: String?) {
+    func setRange(_ range: RecordingRange?, versionID: String, blocker: String?, segments: [Transcript.Segment] = []) {
+        rangeEditor.segments = segments
         if rangeEditor.blocker != blocker { rangeEditor.blocker = blocker }
         guard range != savedRange || versionID != markerVersion else { return }
         markerVersion = versionID
         savedRange = range
-        rangeEditor.instruction.field.stringValue = instruction ?? ""
         // A newly queued job or a different version supplies its own markers.
         closeRangeEditor()
     }
@@ -190,30 +201,46 @@ final class MeetingPlaybackView: JournalSurface {
             content.removeArrangedSubview(rangeEditor)
             rangeEditor.removeFromSuperview()
         }
+        let editing = !rangeEditor.isHidden
+        waveform.editing = false
         rangeEditor.isHidden = true
+        rangeToggle.isHidden = false
         rangeToggle.state = .off
         updateRangeLabel()
         showMarkers(savedRange)
+        if editing { window?.makeFirstResponder(rangeToggle) }
     }
 
     private func showMarkers(_ range: RecordingRange?) {
-        (timeline.cell as? RecordingRangeSliderCell)?.range = range
-        timeline.needsDisplay = true
+        let changed = waveform.range != range
+        waveform.range = range
+        let bounds = playbackBounds
+        player.currentItem?.forwardPlaybackEndTime = range == nil ? .invalid : CMTime(seconds: bounds.upperBound, preferredTimescale: 1000)
+        let position = player.currentTime().seconds
+        if player.currentItem != nil, changed || (position.isFinite && !bounds.contains(position)) {
+            player.pause()
+            seek(to: bounds.lowerBound)
+        }
     }
 
     private func updateRangeLabel() {
-        var label = localised("Transcription range", "Фрагмент для расшифровки")
-        if let savedRange {
-            label += " · " + MeetingRangeEditor.time(savedRange.startMs) + " – " + MeetingRangeEditor.time(savedRange.endMs)
-        }
+        let label = savedRange == nil ? localised("Trim recording", "Обрезать") : localised("Edit fragment", "Изменить фрагмент")
         rangeToggle.toolTip = label
         rangeToggle.setAccessibilityLabel(label)
         rangeToggle.contentTintColor = savedRange == nil ? nil : StudioStyle.accent
+        savedLabel.stringValue = savedRange.map {
+            localised("Transcription fragment  ", "Фрагмент для расшифровки  ")
+                + MeetingRangeEditor.time($0.startMs) + " – " + MeetingRangeEditor.time($0.endMs)
+        } ?? ""
+        savedLabel.isHidden = savedRange == nil || !rangeEditor.isHidden
     }
 
     @objc private func toggleRangeEditor() {
         guard rangeToggle.state == .on, duration > 0 else { closeRangeEditor(); return }
         rangeEditor.isHidden = false
+        waveform.editing = true
+        rangeToggle.isHidden = true
+        savedLabel.isHidden = true
         content.addArrangedSubview(rangeEditor)
         editorWidth = rangeEditor.widthAnchor.constraint(equalTo: content.widthAnchor)
         editorWidth?.isActive = true
@@ -229,15 +256,18 @@ final class MeetingPlaybackView: JournalSurface {
         guard sources != next else { return }
         savedRange = nil
         markerVersion = nil
-        rangeEditor.instruction.field.stringValue = ""
+        rangeEditor.segments = []
         closeRangeEditor()
         sources = next
         loading?.cancel()
         ticking?.cancel()
+        sampling?.cancel()
+        waveform.peaks = []
         player.pause()
         player.replaceCurrentItem(with: nil)
         duration = 0
-        timeline.doubleValue = 0
+        waveform.positionMs = 0
+        waveform.durationMs = 0
         message.isHidden = next.isEmpty
         message.stringValue = localised("Loading audio…", "Загрузка аудио…")
         message.toolTip = message.stringValue
@@ -252,7 +282,21 @@ final class MeetingPlaybackView: JournalSurface {
                 guard let self else { return }
                 self.player.replaceCurrentItem(with: item)
                 self.duration = duration.seconds
-                self.timeline.maxValue = duration.seconds
+                self.waveform.durationMs = Int((duration.seconds * 1000).rounded())
+                self.axisEnd.stringValue = Self.timestamp(duration.seconds)
+                self.showMarkers(self.savedRange)
+                self.sampling = Task(priority: .utility) { [weak self] in
+                    do {
+                        let peaks = try await MeetingWaveformPeaks.read(asset: item.asset, mix: item.audioMix, duration: duration.seconds)
+                        try Task.checkCancellation()
+                        self?.waveform.peaks = peaks
+                    } catch {
+                        guard !Task.isCancelled, let self else { return }
+                        self.message.stringValue = localised("Waveform unavailable.", "Не удалось показать звуковую волну.")
+                        self.message.toolTip = error.localizedDescription
+                        self.message.isHidden = false
+                    }
+                }
                 self.message.isHidden = true
                 self.refreshControls()
                 self.ticking = Task { [weak self] in
@@ -269,12 +313,27 @@ final class MeetingPlaybackView: JournalSurface {
             }
         }
     }
-    func settled() async { await loading?.value }
+    func settled() async {
+        await loading?.value
+        await sampling?.value
+    }
+
+    private var playbackBounds: ClosedRange<Double> {
+        guard let range = waveform.range else { return 0...duration }
+        let upper = min(duration, Double(range.endMs) / 1000)
+        return min(upper, Double(range.startMs) / 1000)...upper
+    }
+
+    private func seek(to seconds: Double) {
+        let bounds = playbackBounds
+        let target = min(bounds.upperBound, max(bounds.lowerBound, seconds))
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+        waveform.positionMs = Int((target * 1000).rounded())
+    }
 
     func play(from seconds: TimeInterval) {
         guard seconds.isFinite, duration > 0, let item = player.currentItem, item.status != .failed else { return }
-        player.seek(to: CMTime(seconds: min(duration, max(0, seconds)), preferredTimescale: 1000),
-                    toleranceBefore: .zero, toleranceAfter: .zero)
+        seek(to: seconds)
         player.playImmediately(atRate: rates[speed.indexOfSelectedItem])
         refreshControls()
     }
@@ -287,18 +346,17 @@ final class MeetingPlaybackView: JournalSurface {
             message.isHidden = false
         }
         play.isEnabled = player.currentItem != nil && !failed
-        timeline.isEnabled = play.isEnabled
+        waveform.isHidden = failed
         rangeToggle.isEnabled = play.isEnabled && duration > 0
         let playing = player.rate != 0
         play.image = NSImage(systemSymbolName: playing ? "pause.fill" : "play.fill", accessibilityDescription: nil)
         play.setAccessibilityLabel(playing ? localised("Pause playback", "Приостановить воспроизведение") : localised("Play meeting", "Воспроизвести встречу"))
         let position = player.currentTime().seconds
         let seconds = position.isFinite ? max(0, position) : 0
-        stop.isEnabled = play.isEnabled && (playing || seconds > 0.01)
+        stop.isEnabled = play.isEnabled && (playing || abs(seconds - playbackBounds.lowerBound) > 0.001)
         play.toolTip = play.accessibilityLabel()
-        if timeline.cell?.isHighlighted != true { timeline.doubleValue = seconds }
+        waveform.positionMs = Int((seconds * 1000).rounded())
         time.stringValue = Self.timestamp(seconds) + " / " + Self.timestamp(duration)
-        timeline.setAccessibilityValueDescription(Self.timestamp(seconds))
     }
     private static func timestamp(_ seconds: Double) -> String {
         let total = seconds.isFinite ? Int(max(0, seconds)) : 0
@@ -307,42 +365,21 @@ final class MeetingPlaybackView: JournalSurface {
     }
     @objc func stopPlayback() {
         player.pause()
-        player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-        timeline.doubleValue = 0
+        seek(to: playbackBounds.lowerBound)
         refreshControls()
     }
     @objc private func togglePlayback() {
         if player.rate != 0 { player.pause() }
         else {
-            if player.currentTime().seconds >= duration - 0.05 { player.seek(to: .zero) }
+            let bounds = playbackBounds
+            let current = player.currentTime().seconds
+            if !bounds.contains(current) || current >= bounds.upperBound {
+                seek(to: bounds.lowerBound)
+            }
             player.playImmediately(atRate: rates[speed.indexOfSelectedItem])
         }
         refreshControls()
     }
-    @objc private func seek() { player.seek(to: CMTime(seconds: timeline.doubleValue, preferredTimescale: 1000)) }
     @objc private func changeVolume() { player.volume = volume.floatValue }
     @objc private func changeSpeed() { if player.rate != 0 { player.rate = rates[speed.indexOfSelectedItem] } }
-}
-
-/// Marks the selected interval on the same track the playback thumb follows.
-@MainActor
-private final class RecordingRangeSliderCell: NSSliderCell {
-    var range: RecordingRange?
-
-    override func drawBar(inside rect: NSRect, flipped: Bool) {
-        super.drawBar(inside: rect, flipped: flipped)
-        guard let range, maxValue > 0, rect.width > 0 else { return }
-        let start = min(1, Double(range.startMs) / (maxValue * 1000))
-        let end = min(1, Double(range.endMs) / (maxValue * 1000))
-        let left = rect.minX + rect.width * start
-        let right = rect.minX + rect.width * end
-        StudioStyle.accent.withAlphaComponent(0.55).setFill()
-        NSBezierPath(roundedRect: NSRect(x: left, y: rect.midY - 1, width: right - left, height: 2),
-                     xRadius: 1, yRadius: 1).fill()
-        StudioStyle.accent.setFill()
-        for x in [left, right] {
-            NSBezierPath(roundedRect: NSRect(x: x - 1, y: rect.midY - 5, width: 2, height: 10),
-                         xRadius: 1, yRadius: 1).fill()
-        }
-    }
 }

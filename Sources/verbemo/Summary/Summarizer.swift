@@ -22,7 +22,7 @@ enum Summarizer {
         transcript: Transcript,
         context: [String],
         into dir: URL,
-        request: SummaryRequest? = nil
+        request: SummaryRequest? = nil, meeting: URL? = nil
     ) async -> String? {
         func log(_ message: String) { appendSessionLog(message, to: dir) }
 
@@ -65,7 +65,13 @@ enum Summarizer {
         // Whatever we know about the meeting, above the transcript. Names in
         // particular: given a participant list, the summarizer writes "Anna
         // will send the contract" instead of "them will send the contract".
-        let instruction = request?.additionalInstruction ?? TranscriptVersions.appliedSummaryInstruction(in: dir) ?? ""
+        let instruction: String
+        do {
+            instruction = try request?.additionalInstruction ?? MeetingSummaryInstruction.read(in: meeting ?? dir)
+        } catch {
+            log("summary waits — could not read the meeting summary instruction: \(error.localizedDescription)")
+            return nil
+        }
         let header = context.isEmpty ? "" : context.joined(separator: "\n") + "\n"
         for (index, backend) in backends.enumerated() {
             guard !Task.isCancelled else { return nil }

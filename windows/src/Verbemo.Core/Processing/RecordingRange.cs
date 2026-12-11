@@ -39,7 +39,9 @@ public sealed record TranscriptionRequest(
     [property: JsonPropertyName("engine"), JsonRequired] string Engine,
     [property: JsonPropertyName("range")] RecordingRange? Range,
     [property: JsonPropertyName("summaryInstruction")] string? SummaryInstruction = null,
-    [property: JsonPropertyName("preserve_audio_for_range")] bool PreserveAudio = false)
+    [property: JsonPropertyName("preserve_audio_for_range")] bool PreserveAudio = false,
+    [property: JsonPropertyName("fragment_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FragmentId = null,
+    [property: JsonPropertyName("fragment_plan"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] FragmentPlan? Plan = null)
 {
     // Read only the version metadata; do not materialize meeting text or speaker turns.
     private sealed record Header([property: JsonPropertyName("transcription_request")] TranscriptionRequest? Request);

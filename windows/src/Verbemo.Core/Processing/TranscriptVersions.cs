@@ -8,6 +8,7 @@ public sealed record TranscriptVersion(string Directory, string Engine, DateTime
     public string EngineName => EngineResolver.DisplayName(Engine);
     public TranscriptionRequest? Request { get; init; }
     public RecordingRange Range => Request?.Range ?? RecordingRange.Full;
+    public bool IsFullSource => State == ProcessingStep.Done && Request?.FragmentId is null && Range == RecordingRange.Full;
 }
 
 /// <summary>Completed transcripts remain readable when another engine is requested.</summary>
@@ -30,9 +31,12 @@ public static class TranscriptVersions
         return root.FullName;
     }
 
-    public static async Task ArchiveCurrentAsync(string directory, CancellationToken cancellationToken = default)
+    public static Task ArchiveCurrentAsync(string directory, CancellationToken cancellationToken = default) =>
+        ArchiveAsync(directory, directory, cancellationToken);
+
+    public static async Task ArchiveAsync(string directory, string artifactDirectory, CancellationToken cancellationToken)
     {
-        var path = Path.Combine(directory, "transcript.json");
+        var path = Path.Combine(artifactDirectory, "transcript.json");
         if (!File.Exists(path)) return;
         var json = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
         var id = Convert.ToHexStringLower(SHA256.HashData(json));
@@ -45,7 +49,7 @@ public static class TranscriptVersions
         {
             foreach (var name in new[] { "transcript.json", "transcript.md", "speakers.json", "summary.md", "summary.stale" })
             {
-                var source = Path.Combine(directory, name);
+                var source = Path.Combine(artifactDirectory, name);
                 if (File.Exists(source)) File.Copy(source, Path.Combine(staging, name));
             }
             cancellationToken.ThrowIfCancellationRequested();
@@ -73,10 +77,19 @@ public static class TranscriptVersions
             try { request = TranscriptionRequest.Read(directory); }
             catch (Exception exception) when (exception is JsonException or InvalidDataException) { return versions; }
             if (request is null) return versions;
-            var state = File.Exists(Path.Combine(directory, "transcribe.failed")) ? ProcessingStep.Failed
-                : File.Exists(Path.Combine(directory, "transcribe.deferred")) ? ProcessingStep.Deferred : ProcessingStep.Pending;
+            bool HasProblem(string suffix) => File.Exists(Path.Combine(directory, "transcribe." + suffix))
+                || request.FragmentId is not null && File.Exists(Path.Combine(directory, "summary." + suffix));
+            var state = HasProblem("failed") ? ProcessingStep.Failed : HasProblem("deferred") ? ProcessingStep.Deferred : ProcessingStep.Pending;
             versions.Add(new TranscriptVersion(directory, request.Engine, File.GetLastWriteTimeUtc(requested), state)
                 { Request = request });
+        }
+        // Older Windows sessions could contain ranged ASR runs without any saved full
+        // transcript. Once created, the first complete, untrimmed source is always v1.
+        var firstFull = versions.Where(version => version.IsFullSource).MinBy(version => version.CreatedAt);
+        if (firstFull is not null && versions[0] != firstFull)
+        {
+            versions.Remove(firstFull);
+            versions.Insert(0, firstFull);
         }
         return versions;
 
