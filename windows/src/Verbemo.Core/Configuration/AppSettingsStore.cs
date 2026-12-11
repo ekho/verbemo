@@ -71,6 +71,7 @@ public sealed class AppSettingsStore(string configPath, string homeDirectory)
         {
             return Unreadable(Reason(exception), lastGood);
         }
+        settings.EventActions ??= [];
         if (string.IsNullOrWhiteSpace(settings.RecordingsDirectory))
             settings.RecordingsDirectory = AppSettings.DefaultRecordingsDirectory(homeDirectory);
         return new(settings, problems, raw);

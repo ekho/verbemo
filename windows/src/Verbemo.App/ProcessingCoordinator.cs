@@ -40,6 +40,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
     public const int LanguageModelAttemptLimit = 5;
 
     private readonly Func<AppSettings> settings;
+    private readonly Func<AppSettings> actionSettings;
     private readonly Func<bool> configReadable;
     private readonly SecretStore secrets;
     private readonly ModelManager models;
@@ -67,9 +68,11 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         HttpClient httpClient,
         AnalyticsService analytics,
         Func<string, AppSettings, ITranscriptionEngine>? localEngineFactory = null,
-        Func<EgressPurpose, IReadOnlyList<LanguageModelBackend>>? languageModelBackends = null)
+        Func<EgressPurpose, IReadOnlyList<LanguageModelBackend>>? languageModelBackends = null,
+        Func<AppSettings>? actionSettings = null)
     {
         this.settings = settings;
+        this.actionSettings = actionSettings ?? settings;
         this.configReadable = configReadable;
         this.secrets = secrets;
         this.models = models;
@@ -278,8 +281,8 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                     files = new { source = Path.GetFileName(destination) },
                 }, cancellationToken).ConfigureAwait(false);
                 Directory.Move(staging, directory);
-                EventActions.Notify(settings(), "meeting.created", directory);
-                EventActions.Notify(settings(), "audio.saved", directory);
+                EventActions.Notify(actionSettings(), "meeting.created", directory);
+                EventActions.Notify(actionSettings(), "audio.saved", directory);
             }
             catch (Exception error)
             {
@@ -381,7 +384,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                 fragment || previous?.PreserveAudio == true || previous?.Range is not null || range != RecordingRange.Full,
                 fragment ? Guid.NewGuid() : null, consentedPlan);
             await AtomicFiles.WriteJsonAsync(Path.Combine(directory, TranscriptVersions.RequestFile), request, cancellationToken).ConfigureAwait(false);
-            if (fragment || summaryInstruction is not null) EventActions.Notify(settings(), "meeting.updated", directory);
+            if (fragment || summaryInstruction is not null) EventActions.Notify(actionSettings(), "meeting.updated", directory);
             accepted = true;
         }
         finally
@@ -428,10 +431,10 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
             }
             catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
             {
-                EventActions.Notify(settings(), "processing.failed", root);
+                EventActions.Notify(actionSettings(), "processing.failed", root);
                 throw;
             }
-            EventActions.Notify(settings(), "summary.ready", root);
+            EventActions.Notify(actionSettings(), "summary.ready", root);
             foreach (var marker in new[] { "summary.failed", "summary.deferred", "summary.off" }) File.Delete(Path.Combine(directory, marker));
         }
         finally
@@ -472,7 +475,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         await SpeakerFile.WriteAsync(directory, new SpeakerFile.Contents(names,sources) { ParticipantIds = ids, ManualNames = manual }, cancellationToken).ConfigureAwait(false);
         await TranscriptWriter.WriteAsync(directory, title ?? await ReadTitleAsync(directory, cancellationToken), transcript, names, cancellationToken)
             .ConfigureAwait(false);
-        EventActions.Notify(settings(), "meeting.updated", root);
+        EventActions.Notify(actionSettings(), "meeting.updated", root);
         SessionsChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -511,7 +514,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         }
         await SpeakerFile.WriteAsync(directory,new SpeakerFile.Contents(names,sources) { ParticipantIds = ids, ManualNames = manual },cancellationToken).ConfigureAwait(false);
         await TranscriptWriter.WriteAsync(directory,await ReadTitleAsync(root,cancellationToken),document,names,cancellationToken).ConfigureAwait(false);
-        EventActions.Notify(settings(), "meeting.updated", root);
+        EventActions.Notify(actionSettings(), "meeting.updated", root);
         SessionsChanged?.Invoke(this,EventArgs.Empty);
     }
 
@@ -554,7 +557,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                             $"{DateTimeOffset.UtcNow:O} {exception}{Environment.NewLine}", CancellationToken.None).ConfigureAwait(false);
                     }
                     catch (Exception logging) when (logging is IOException or UnauthorizedAccessException) { }
-                    EventActions.Notify(settings(), "processing.failed", directory);
+                    EventActions.Notify(actionSettings(), "processing.failed", directory);
                     Publish(directory, "deferred", exception.Message, false);
                     ScheduleRetry(directory, TimeSpan.FromMinutes(10));
                 }
@@ -668,8 +671,8 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                 foreach (var marker in new[] { TranscriptVersions.RequestFile, "speakers.off", "summary.off" })
                     File.Delete(Path.Combine(directory, marker));
             }
-            EventActions.Notify(settings(), "transcript.ready", directory);
-            if (transcript.IsDiarized) EventActions.Notify(settings(), "speakers.ready", directory);
+            EventActions.Notify(actionSettings(), "transcript.ready", directory);
+            if (transcript.IsDiarized) EventActions.Notify(actionSettings(), "speakers.ready", directory);
             File.Delete(Path.Combine(directory, "transcribe.deferred"));
             SessionsChanged?.Invoke(this, EventArgs.Empty);
             WriteLedger(directory, ReadLedger(directory) with { LastError = null });
@@ -822,7 +825,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         {
             var markdown = await File.ReadAllTextAsync(Path.Combine(directory, "transcript.md"), cancellationToken).ConfigureAwait(false);
             var answer = await new SummaryService(languageModels, settings).GenerateAsync(directory, markdown, cancellationToken).ConfigureAwait(false);
-            EventActions.Notify(current, "summary.ready", directory);
+            EventActions.Notify(actionSettings(), "summary.ready", directory);
             File.Delete(Path.Combine(directory, "summary.deferred"));
             _ = analytics.RecordAsync("summary_finished", new Dictionary<string, object?>
             {
@@ -865,7 +868,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         {
             File.Delete(Path.Combine(directory, $"{prefix}.deferred"));
             await AtomicFiles.WriteTextAsync(Path.Combine(directory, $"{prefix}.failed"), failure.Message, cancellationToken).ConfigureAwait(false);
-            EventActions.Notify(settings(), "processing.failed", directory);
+            EventActions.Notify(actionSettings(), "processing.failed", directory);
             Publish(directory, "failed", failure.Message, false);
             return true;
         }
@@ -878,7 +881,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
     {
         await AtomicFiles.WriteTextAsync(Path.Combine(directory, marker), message, cancellationToken).ConfigureAwait(false);
         WriteLedger(directory, ReadLedger(directory) with { LastError = message });
-        EventActions.Notify(settings(), "processing.failed", directory);
+        EventActions.Notify(actionSettings(), "processing.failed", directory);
         Publish(directory, "deferred", message, false);
     }
 
@@ -906,7 +909,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                 // The raw tracks stay; a failed compression costs space, not the meeting.
             }
         }
-        EventActions.Notify(settings(), "processing.failed", directory);
+        EventActions.Notify(actionSettings(), "processing.failed", directory);
         Publish(directory, "failed", message, false);
     }
 

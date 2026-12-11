@@ -128,7 +128,7 @@ enum PostProcessor {
         defer { SessionClaim.release(root) }
         let transcript = try validate()
         try Task.checkCancellation()
-        if let instruction = request?.additionalInstruction {
+        if let instruction = request?.additionalInstruction, try MeetingSummaryInstruction.read(in: root) != instruction.trimmingCharacters(in: .whitespacesAndNewlines) {
             try MeetingSummaryInstruction.save(instruction, in: root)
             EventAction.notify("meeting.updated", in: root)
         }
@@ -136,7 +136,11 @@ enum PostProcessor {
             // A one-run destination must never become a configured background retry.
             try SessionState.amend(dir, with: [SessionState.Key.summaryManual: true])
         }
-        try await request?.checkAccess()
+        do { try await request?.checkAccess() }
+        catch {
+            if !(error is CancellationError) && !Task.isCancelled { EventAction.notify("processing.failed", in: root) }
+            throw error
+        }
         try Task.checkCancellation()
         let meta = SessionState.read(root) ?? [:]
         let calendar = meta["calendar"] as? [String: Any]

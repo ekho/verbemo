@@ -69,6 +69,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         {
             AudioPreprocessor.RepairHeader(Path.Combine(directory, "mic.wav"));
             AudioPreprocessor.RepairHeader(Path.Combine(directory, "system.wav"));
+            EventActions.Notify(store.Load().Settings, "audio.saved", directory);
         }
         RecoveredSessionCount = recovered.Count;
 
@@ -81,19 +82,19 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         secrets = new SecretStore(McpProfile.Current().CredentialPrefix);
         models = new ModelManager(dataDirectory, httpClient);
         analytics = new AnalyticsService(dataDirectory, () => Settings, () => !ConfigUnreadable, httpClient);
-        processing = new ProcessingCoordinator(() => Settings, () => !ConfigUnreadable, secrets, models, httpClient, analytics);
+        processing = new ProcessingCoordinator(() => Settings, () => !ConfigUnreadable, secrets, models, httpClient, analytics, actionSettings: () => store.Load().Settings);
         Deletions = new SessionDeletionController(processing.TryReserveIdleSession, directory =>
             Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(directory, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
                 Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin),
-            beforeRecycle: directory => EventActions.StartAsync(Settings, "meeting.before_delete", directory, Path.Combine(DataDirectory, "event-actions.log")));
+            beforeRecycle: directory => EventActions.StartAsync(store.Load().Settings, "meeting.before_delete", directory, Path.Combine(DataDirectory, "event-actions.log")));
         Deletions.Changed += (_, _) => SessionsChanged?.Invoke(this, EventArgs.Empty);
         Deletions.Failed += (_, error) => Notify("Verbemo", error.Message, NotificationKind.Error);
         liveTranscription = new LiveTranscriptionCoordinator(capture, models, () => Settings);
         Mcp = new McpController(store, secrets, McpSnapshot,
             new Dictionary<string, JsonNode?> { ["interface_language"] = JsonValue.Create(settings.InterfaceLanguage) });
 
-        coordinator.RecordingStarted += (_, directory) => EventActions.Notify(Settings, "meeting.created", directory);
-        coordinator.RecordingRenamed += (_, directory) => EventActions.Notify(Settings, "meeting.updated", directory);
+        coordinator.RecordingStarted += (_, directory) => EventActions.Notify(store.Load().Settings, "meeting.created", directory);
+        coordinator.RecordingRenamed += (_, directory) => EventActions.Notify(store.Load().Settings, "meeting.updated", directory);
         coordinator.StateChanged += (_, state) =>
         {
             if (!state.IsRecording) Interlocked.Exchange(ref lostRecordingTracks, 0);
@@ -106,7 +107,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         {
             if (!recording.Discarded && recording.Settled)
             {
-                EventActions.Notify(Settings, "audio.saved", recording.Session.Directory);
+                EventActions.Notify(store.Load().Settings, "audio.saved", recording.Session.Directory);
                 processing.Enqueue(recording.Session.Directory);
             }
             SessionsChanged?.Invoke(this, EventArgs.Empty);
@@ -554,7 +555,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         var json = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(path))?.AsObject() ?? throw new InvalidDataException("Invalid meta.json");
         json["title"] = title.Trim();
         await AtomicFiles.WriteTextAsync(path, json.ToJsonString(AppSettings.JsonOptions), default);
-        EventActions.Notify(Settings, "meeting.updated", directory);
+        EventActions.Notify(store.Load().Settings, "meeting.updated", directory);
         SessionsChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -574,7 +575,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
     public async Task SetSummaryInstructionAsync(string directory, string instruction, CancellationToken cancellationToken = default)
     {
         await MeetingSummaryInstruction.WriteAsync(directory, instruction, cancellationToken);
-        EventActions.Notify(Settings, "meeting.updated", directory);
+        EventActions.Notify(store.Load().Settings, "meeting.updated", directory);
     }
 
     public Task RegenerateSummaryAsync(string directory, CancellationToken cancellationToken = default, string? additionalInstruction = null) =>

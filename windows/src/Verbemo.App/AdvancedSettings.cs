@@ -82,7 +82,7 @@ internal sealed class AdvancedSettings
         help.HorizontalAlignment = HorizontalAlignment.Left;
         help.Margin = new Thickness(0, 4, 0, 0);
         Grid.SetRow(help, 2);
-        grid.Children.Add(help);
+        if (entry.Path != "event_action_timeout_seconds") grid.Children.Add(help);
         return grid;
     }
 
@@ -145,7 +145,7 @@ internal sealed class AdvancedSettings
         {
             var stack = new StackPanel();
             stack.Children.Add(view);
-            var warning = Ui.Detail("");
+            var warning = Ui.Detail(entry.Help);
             stack.Children.Add(warning);
             void UpdateTimeout(bool persist)
             {
@@ -154,13 +154,17 @@ internal sealed class AdvancedSettings
                 var invalid = raw.Length > 0 && !valid;
                 var caution = valid && seconds > 20;
                 warning.Text = invalid ? T("Enter a whole number from 1 to 600.", "Введите целое число от 1 до 600.")
-                    : caution ? entry.Help : "";
+                    : entry.Help;
                 if (invalid || caution)
                 {
                     warning.SetResourceReference(TextBlock.ForegroundProperty, Ui.Caution);
                     box.SetResourceReference(System.Windows.Controls.Control.BorderBrushProperty, Ui.Caution);
                 }
-                else box.ClearValue(System.Windows.Controls.Control.BorderBrushProperty);
+                else
+                {
+                    warning.ClearValue(TextBlock.ForegroundProperty);
+                    box.ClearValue(System.Windows.Controls.Control.BorderBrushProperty);
+                }
                 if (persist && !invalid) Commit(entry, valid && seconds != 5 ? JsonValue.Create(seconds) : null);
             }
             box.TextChanged += (_, _) => UpdateTimeout(!refreshing);
@@ -201,7 +205,7 @@ internal sealed class AdvancedSettings
     private FrameworkElement ActionEditor(SettingEntry entry)
     {
         var editor = new EventActionsEditor(() => runtime.Settings,
-            actions => Commit(entry, JsonSerializer.SerializeToNode(actions, AppSettings.JsonOptions)));
+            change => Ui.TryUpdate(Ui.OwnerOf(View), () => runtime.Update(target => change(target.EventActions))));
         refreshers.Add(editor.Refresh);
         return editor;
     }

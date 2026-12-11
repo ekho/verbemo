@@ -1210,6 +1210,7 @@ actor TranscriptionCoordinator {
                 throw error
             }
             TrackCompressor.settle(sessionDir: dir)
+            EventAction.notify("transcript.ready", in: dir)
             EventAction.notify("speakers.ready", in: dir)
             try? FileManager.default.removeItem(at: candidateURL)
             TranscriptionScratch.remove(in: dir)

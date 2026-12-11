@@ -93,6 +93,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
     private struct Row {
         let entry: SettingsSchema.Entry
         let control: NSControl
+        let help: NSTextField
     }
 
     init(hostWindow: NSWindow, calendar: CalendarWatcher = CalendarWatcher()) {
@@ -659,7 +660,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
         help.lineBreakMode = .byWordWrapping
         help.maximumNumberOfLines = 0
         help.preferredMaxLayoutWidth = 460
-        rows.append(Row(entry: entry, control: control))
+        rows.append(Row(entry: entry, control: control, help: help))
 
         let row = NSStackView(views: [line, help])
         row.orientation = .vertical
@@ -789,7 +790,9 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
             case .number, .text:
                 row.control.stringValue = stored.map { "\($0)" } ?? ""
                 if row.entry.path == Config.Key.eventActionTimeout.path {
-                    (row.control as? NSTextField)?.textColor = (stored as? Int ?? 5) > 20 ? .systemOrange : .labelColor
+                    let high = (stored as? Int ?? 5) > 20
+                    (row.control as? NSTextField)?.textColor = high ? .systemOrange : .labelColor
+                    row.help.textColor = high ? .systemOrange : .secondaryLabelColor
                 }
             case .multilineText:
                 row.control.stringValue = stored as? String
@@ -894,7 +897,9 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
                 refresh()
                 return
             }
-            field.textColor = (Int(field.stringValue) ?? 5) > 20 ? .systemOrange : .labelColor
+            let high = (Int(field.stringValue) ?? 5) > 20
+            field.textColor = high ? .systemOrange : .labelColor
+            row.help.textColor = high ? .systemOrange : .secondaryLabelColor
             field.toolTip = entry.help
             operationNotice = ""
         }

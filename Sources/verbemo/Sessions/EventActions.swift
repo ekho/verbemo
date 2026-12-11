@@ -42,7 +42,7 @@ struct EventAction: Codable, Equatable, Sendable {
 
     static func start(_ event: String, in directory: URL) -> Pending {
         let group = DispatchGroup()
-        let config = Config.raw()
+        guard case .parsed(let config) = Config.file() else { return Pending(group: group, deadline: .now()) }
         let seconds = timeout(Config.value(.eventActionTimeout, in: config)) ?? 5
         let deadline = DispatchTime.now() + .seconds(seconds)
         let actions = decode(Config.value(.eventActions, in: config)) ?? []
@@ -58,7 +58,7 @@ struct EventAction: Codable, Equatable, Sendable {
                     let remaining = Double(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9
                     let result = try await Subprocess.run(executable: action.script,
                         arguments: [event, directory.path], input: Data(), timeout: remaining,
-                        currentDirectory: directory)
+                        currentDirectory: directory, absoluteDeadline: deadline)
                     if result.status != 0 {
                         appendSessionLog("\(action.name) (\(event)) exited with status \(result.status)", to: logDirectory, file: logFile)
                     }

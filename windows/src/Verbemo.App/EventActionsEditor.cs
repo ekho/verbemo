@@ -14,7 +14,7 @@ namespace Verbemo.App;
 internal sealed class EventActionsEditor : StackPanel
 {
     private readonly Func<AppSettings> settings;
-    private readonly Action<List<EventActionSettings>> save;
+    private readonly Func<Action<List<EventActionSettings>>, bool> save;
     private readonly (string Code, string Title)[] events = [
         ("meeting.created", T("Meeting created","Встреча создана")),
         ("meeting.updated", T("Meeting edited","Встреча изменена")),
@@ -26,7 +26,7 @@ internal sealed class EventActionsEditor : StackPanel
         ("processing.failed", T("Processing failed","Ошибка обработки"))
     ];
 
-    internal EventActionsEditor(Func<AppSettings> settings, Action<List<EventActionSettings>> save)
+    internal EventActionsEditor(Func<AppSettings> settings, Func<Action<List<EventActionSettings>>, bool> save)
     {
         this.settings = settings;
         this.save = save;
@@ -35,10 +35,17 @@ internal sealed class EventActionsEditor : StackPanel
     private string Example(string script) =>
         $"\"{script}\" {T("<event code>", "<код события>")} \"{Path.Combine(settings().RecordingsDirectory, T("<record folder>", "<папка записи>"))}\"";
 
+    private EventActionSettings[] displayed = [];
+    private static bool SameAction(EventActionSettings a, EventActionSettings b) =>
+        a.Name == b.Name && a.Script == b.Script && a.Enabled == b.Enabled && a.Events.SequenceEqual(b.Events);
+
     internal void Refresh()
     {
+        var actions = settings().EventActions.ToArray();
+        if (Children.Count > 0 && actions.Length == displayed.Length && actions.Zip(displayed).All(pair => SameAction(pair.First, pair.Second))) return;
+        displayed = actions;
         Children.Clear();
-        foreach (var action in settings().EventActions)
+        foreach (var action in actions)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
             var title = string.Join(" · ", events.Where(e => action.Events.Contains(e.Code)).Select(e => e.Title));
@@ -60,16 +67,18 @@ internal sealed class EventActionsEditor : StackPanel
         Children.Add(new Expander { Header = T("What the script receives", "Что получает скрипт"), Content = sample });
     }
 
-    private void Replace(EventActionSettings? previous, EventActionSettings? next)
+    private bool Replace(EventActionSettings? previous, EventActionSettings? next)
     {
-        var list = settings().EventActions.ToList();
-        if (previous is null && next is not null) list.Add(next);
-        else if (previous is not null && list.IndexOf(previous) is var index && index >= 0)
+        var index = previous is null ? -1 : Array.FindIndex(displayed, action => ReferenceEquals(action, previous));
+        return save(list =>
         {
+            if (previous is null && next is not null) { list.Add(next); return; }
+            if (previous is null || index < 0 || index >= list.Count ||
+                !SameAction(previous, list[index]))
+                throw new InvalidOperationException(T("This action changed. Reopen it to edit the current settings.",
+                    "Действие изменилось. Откройте его заново, чтобы изменить текущие настройки."));
             if (next is null) list.RemoveAt(index); else list[index] = next;
-        }
-        else return;
-        save(list);
+        });
     }
 
     private bool Remove(EventActionSettings action, Window owner)
@@ -77,8 +86,7 @@ internal sealed class EventActionsEditor : StackPanel
         if (MessageBox.Show(owner, T("Delete action", "Удалить действие") + " «" + action.Name + "»?",
             T("Delete action", "Удалить действие"), MessageBoxButton.YesNo, MessageBoxImage.Question,
             MessageBoxResult.No) != MessageBoxResult.Yes) return false;
-        Replace(action, null);
-        return true;
+        return Replace(action, null);
     }
 
     private void Edit(EventActionSettings? previous)
@@ -123,9 +131,8 @@ internal sealed class EventActionsEditor : StackPanel
         body.Children.Add(cancel);
         var apply = Ui.Button(T("Save","Сохранить"), () =>
         {
-            Replace(previous, new EventActionSettings { Name = name.Text.Trim(), Script = path.Text.Trim(),
-                Events = choices.Where(b => b.IsChecked == true).Select(b => (string)b.Tag).ToList(), Enabled = enabled.IsChecked == true });
-            dialog.Close();
+            if (Replace(previous, new EventActionSettings { Name = name.Text.Trim(), Script = path.Text.Trim(),
+                Events = choices.Where(b => b.IsChecked == true).Select(b => (string)b.Tag).ToList(), Enabled = enabled.IsChecked == true })) dialog.Close();
         }, accent: true);
         void Validate() => apply.IsEnabled = !string.IsNullOrWhiteSpace(name.Text) && !string.IsNullOrWhiteSpace(path.Text) && choices.Any(b => b.IsChecked == true);
         name.TextChanged += (_, _) => Validate();

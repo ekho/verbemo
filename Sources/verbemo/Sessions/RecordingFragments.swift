@@ -193,6 +193,9 @@ enum RecordingFragments {
             sourceNames: names, summary: segments.isEmpty
                 ? localised("There is no speech in the selected fragment.", "В выбранном фрагменте нет речи.") : nil)
         EventAction.notify("transcript.ready", in: dir)
+        if segments.contains(where: { !["", "me", "them", "speaker"].contains($0.speaker) && !SpeakerNames.isUnknown($0.speaker) }) {
+            EventAction.notify("speakers.ready", in: dir)
+        }
         if segments.isEmpty { EventAction.notify("summary.ready", in: dir) }
         return true
     }
