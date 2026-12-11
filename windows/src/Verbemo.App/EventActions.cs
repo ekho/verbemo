@@ -30,7 +30,9 @@ internal static class EventActions
     {
         try
         {
-            var info = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = directory };
+            // Windows keeps a process's working directory open until exit. A background
+            // action must not pin the meeting when its owner sends it to the Recycle Bin.
+            var info = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath() };
             var extension = Path.GetExtension(action.Script).ToLowerInvariant();
             if (extension is ".cmd" or ".bat")
             {

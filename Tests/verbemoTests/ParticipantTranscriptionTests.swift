@@ -43,12 +43,31 @@ struct ParticipantTranscriptionTests {
     @Test func independentCloudInputsIgnoreRecognizerLabelsAndKeepOffsets() async throws {
         let dir = try Self.session()
         defer { try? FileManager.default.removeItem(at: dir) }
+        let probe = Home.current.url.appendingPathComponent("participant-probe.sh")
+        try Data(#"""
+        #!/bin/sh
+        test -s "$2/transcript.json" || exit 2
+        test -s "$2/transcript.md" || exit 3
+        printf '%s\n' "$2" >> "$(dirname "$0")/$1"
+        """#.utf8).write(to: probe)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: probe.path)
+        var config = Config.raw()
+        config["event_actions"] = [["name": "Export", "script": probe.path, "enabled": true,
+                                   "events": ["speakers.ready", "transcript.ready"]]]
+        try Home.current.writeConfig(config)
         let original = try SessionMeta.read(from: dir)
         let engine = FakeEngine("assemblyai", input: .multichannel, answer: { _, _ in
             [.init(start: 0.1, end: 0.8, text: "spoken", speaker: "wrong voice")]
         })
         try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         let transcript = try #require(PostProcessor.readTranscript(dir))
+        for code in ["transcript.ready", "speakers.ready"] {
+            let receipt = Home.current.url.appendingPathComponent(code)
+            for _ in 0..<100 where !FileManager.default.fileExists(atPath: receipt.path) {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(try String(contentsOf: receipt, encoding: .utf8) == dir.path + "\n")
+        }
         #expect(engine.counts.heard.count == 2)
         #expect(Set(transcript.segments.map(\.speaker)) == Set(original.tracks.map(\.speaker)))
         #expect(transcript.segments.map(\.start_ms) == [600, 1600])

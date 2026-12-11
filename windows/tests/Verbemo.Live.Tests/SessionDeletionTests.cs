@@ -1,4 +1,5 @@
 using Verbemo.App;
+using Verbemo.Core.Configuration;
 using Xunit;
 
 namespace Verbemo.Live.Tests;
@@ -38,5 +39,59 @@ public sealed class SessionDeletionTests
         Assert.False(controller.IsPending("one"));
         Assert.IsType<IOException>(error);
     }
+    [Fact]
+    public async Task Before_delete_keeps_the_folder_readable_until_one_shared_deadline()
+    {
+        var root = Directory.CreateTempSubdirectory("verbemo-delete-events-").FullName;
+        var meeting = Directory.CreateDirectory(Path.Combine(root, "meeting with spaces")).FullName;
+        var recycled = Path.Combine(root, "recycled");
+        var log = Path.Combine(root, "actions.log");
+        var settings = AppSettings.CreateConservative(root);
+        settings.EventActionTimeoutSeconds = 2;
+        await File.WriteAllTextAsync(Path.Combine(meeting, "meta.json"), "{}");
+        const string code = "meeting.before_delete";
+        try
+        {
+            foreach (var name in new[] { "slow", "fails" })
+            {
+                var script = Path.Combine(root, name + ".cmd");
+                await File.WriteAllTextAsync(script, """
+                    @echo off
+                    if not exist "%~2\meta.json" exit /b 4
+                    echo %~1>"%~dpn0.started"
+                    if "%~n0"=="fails" exit /b 7
+                    ping -n 12 127.0.0.1 >nul
+                    echo finished>"%~dpn0.finished"
+                    """);
+                settings.EventActions.Add(new() { Name = name, Script = script, Events = [code] });
+            }
+            settings.EventActions.Add(new() { Name = "missing", Script = Path.Combine(root, "missing.exe"), Events = [code] });
+            using var controller = new SessionDeletionController(_ => new Release(() => {}),
+                path => Directory.Move(path, recycled), _ => Task.CompletedTask,
+                path => EventActions.StartAsync(settings, code, path, log));
+            controller.Schedule(meeting);
+            await controller.WhenIdle.WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.True(Directory.Exists(recycled));
+            foreach (var name in new[] { "slow", "fails" })
+                Assert.Equal(code, (await File.ReadAllTextAsync(Path.Combine(root, name + ".started"))).Trim());
+            string messages = "";
+            for (var i = 0; i < 100; i++)
+            {
+                if (File.Exists(log))
+                {
+                    using var reader = new StreamReader(new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+                    messages = await reader.ReadToEndAsync();
+                }
+                if (messages.Contains("timed out")) break;
+                await Task.Delay(50);
+            }
+            Assert.Contains("fails (meeting.before_delete): exit code 7", messages);
+            Assert.Contains("missing (meeting.before_delete):", messages);
+            Assert.Contains("slow (meeting.before_delete): timed out", messages);
+            Assert.False(File.Exists(Path.Combine(root, "slow.finished")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private sealed class Release(Action action) : IDisposable { public void Dispose() => action(); }
 }
