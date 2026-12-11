@@ -786,6 +786,7 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
                 try onAssociateActiveRecording(item.dir, meeting)
             } else {
                 try MeetingCalendarMetadata.associate(meeting, in: item.dir)
+                EventAction.notify("meeting.updated", in: item.dir)
             }
             reload()
         }
@@ -1029,7 +1030,10 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         }
         do {
             if item.dir == activeRecording?.dir { try onRenameActiveRecording?(title) }
-            else { try SessionState.amend(item.dir, with: ["title": title]) }
+            else {
+                try SessionState.amend(item.dir, with: ["title": title])
+                EventAction.notify("meeting.updated", in: item.dir)
+            }
             cancelTitleEdit()
             detailTitle.abortEditing()
             reload()
@@ -1490,6 +1494,7 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         }
         let editedTab = detailTabs.selectedTabViewItem?.identifier as? String
         try PostProcessor.setSpeakerParticipant(speaker, participant: participant, name: name, in: version)
+        EventAction.notify("meeting.updated", in: session)
         Task { @MainActor [weak self] in
             guard let self, self.selected?.dir.standardizedFileURL.path == session.standardizedFileURL.path,
                   self.artifactDirectory?.standardizedFileURL.path == version.standardizedFileURL.path else { return }
@@ -1628,7 +1633,10 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
             let text = try MeetingSummaryInstruction.read(in: item.dir, versions: versions)
             audioPlayer.configureSummaryInstruction(text, meetingID: item.dir.path, enabled: true)
             audioPlayer.onSummaryInstructionChange = { [weak self] value in
-                do { try MeetingSummaryInstruction.save(value, in: item.dir) }
+                do {
+                    try MeetingSummaryInstruction.save(value, in: item.dir)
+                    EventAction.notify("meeting.updated", in: item.dir)
+                }
                 catch { self?.say(error.localizedDescription, about: item) }
             }
         } catch {

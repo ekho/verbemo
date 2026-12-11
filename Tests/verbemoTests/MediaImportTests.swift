@@ -155,7 +155,7 @@ struct MediaImportTests {
         #expect(!restarted)
     }
 
-    @Test("An exact duplicate reuses the existing imported session")
+    @Test("An exact duplicate reuses the existing imported session", .freshHome)
     func exactDuplicateIsSkipped() async throws {
         let base = try Self.temporaryDirectory("duplicate")
         defer { try? FileManager.default.removeItem(at: base) }
@@ -167,7 +167,17 @@ struct MediaImportTests {
         let normalizer = StubNormalizer()
         let coordinator = MediaImportCoordinator(root: root, normalizer: normalizer)
 
+        let script = base.appendingPathComponent("action.sh")
+        try Data("#!/bin/sh\ntest -r \"$2/meta.json\" && echo \"$1\" >> \"$2/events\"".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        try Home.current.writeConfig(["event_actions": [["name": "Import", "script": script.path,
+            "events": ["meeting.created"], "enabled": true]]])
         let result = await coordinator.importFiles([first, copy])
+        let receipt = try #require(result.imported.first?.session.appendingPathComponent("events"))
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: receipt.path) {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(try String(contentsOf: receipt, encoding: .utf8) == "meeting.created\n")
 
         #expect(result.imported.count == 1)
         #expect(result.duplicates.count == 1)

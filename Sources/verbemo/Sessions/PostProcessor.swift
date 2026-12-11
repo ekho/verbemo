@@ -128,7 +128,10 @@ enum PostProcessor {
         defer { SessionClaim.release(root) }
         let transcript = try validate()
         try Task.checkCancellation()
-        if let instruction = request?.additionalInstruction { try MeetingSummaryInstruction.save(instruction, in: root) }
+        if let instruction = request?.additionalInstruction {
+            try MeetingSummaryInstruction.save(instruction, in: root)
+            EventAction.notify("meeting.updated", in: root)
+        }
         if request != nil {
             // A one-run destination must never become a configured background retry.
             try SessionState.amend(dir, with: [SessionState.Key.summaryManual: true])

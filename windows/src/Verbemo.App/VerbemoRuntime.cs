@@ -92,6 +92,8 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         Mcp = new McpController(store, secrets, McpSnapshot,
             new Dictionary<string, JsonNode?> { ["interface_language"] = JsonValue.Create(settings.InterfaceLanguage) });
 
+        coordinator.RecordingStarted += (_, directory) => EventActions.Notify(Settings, "meeting.created", directory);
+        coordinator.RecordingRenamed += (_, directory) => EventActions.Notify(Settings, "meeting.updated", directory);
         coordinator.StateChanged += (_, state) =>
         {
             if (!state.IsRecording) Interlocked.Exchange(ref lostRecordingTracks, 0);
@@ -548,6 +550,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         var json = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(path))?.AsObject() ?? throw new InvalidDataException("Invalid meta.json");
         json["title"] = title.Trim();
         await AtomicFiles.WriteTextAsync(path, json.ToJsonString(AppSettings.JsonOptions), default);
+        EventActions.Notify(Settings, "meeting.updated", directory);
         SessionsChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -564,8 +567,11 @@ public sealed class VerbemoRuntime : IAsyncDisposable
     public Task RetranscribeRangeAsync(string directory, string? engine, RecordingRange range, string? summaryInstruction = null) =>
         processing.RetranscribeRangeAsync(directory, engine, range, summaryInstruction: summaryInstruction);
 
-    public Task SetSummaryInstructionAsync(string directory, string instruction, CancellationToken cancellationToken = default) =>
-        MeetingSummaryInstruction.WriteAsync(directory, instruction, cancellationToken);
+    public async Task SetSummaryInstructionAsync(string directory, string instruction, CancellationToken cancellationToken = default)
+    {
+        await MeetingSummaryInstruction.WriteAsync(directory, instruction, cancellationToken);
+        EventActions.Notify(Settings, "meeting.updated", directory);
+    }
 
     public Task RegenerateSummaryAsync(string directory, CancellationToken cancellationToken = default, string? additionalInstruction = null) =>
         processing.RegenerateSummaryAsync(directory, cancellationToken, additionalInstruction: additionalInstruction);

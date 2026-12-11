@@ -143,6 +143,7 @@ final class RecordingSession {
         manifest["title"] = cleaned
         try writeFile(Self.json(manifest), marker)
         editedTitle = cleaned
+        EventAction.notify("meeting.updated", in: dir)
     }
 
     func associateCalendar(_ meeting: CalendarWatcher.Meeting?) throws {
@@ -159,6 +160,7 @@ final class RecordingSession {
         try writeFile(Self.json(manifest), marker)
         context = updated
         editedTitle = updatedTitle
+        EventAction.notify("meeting.updated", in: dir)
     }
 
     private let mic: MicTrackRecorder

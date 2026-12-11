@@ -278,6 +278,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                     files = new { source = Path.GetFileName(destination) },
                 }, cancellationToken).ConfigureAwait(false);
                 Directory.Move(staging, directory);
+                EventActions.Notify(settings(), "meeting.created", directory);
             }
             catch (Exception error)
             {
@@ -379,6 +380,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
                 fragment || previous?.PreserveAudio == true || previous?.Range is not null || range != RecordingRange.Full,
                 fragment ? Guid.NewGuid() : null, consentedPlan);
             await AtomicFiles.WriteJsonAsync(Path.Combine(directory, TranscriptVersions.RequestFile), request, cancellationToken).ConfigureAwait(false);
+            if (fragment || summaryInstruction is not null) EventActions.Notify(settings(), "meeting.updated", directory);
             accepted = true;
         }
         finally
@@ -461,6 +463,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         await SpeakerFile.WriteAsync(directory, new SpeakerFile.Contents(names,sources) { ParticipantIds = ids, ManualNames = manual }, cancellationToken).ConfigureAwait(false);
         await TranscriptWriter.WriteAsync(directory, title ?? await ReadTitleAsync(directory, cancellationToken), transcript, names, cancellationToken)
             .ConfigureAwait(false);
+        EventActions.Notify(settings(), "meeting.updated", root);
         SessionsChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -499,6 +502,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         }
         await SpeakerFile.WriteAsync(directory,new SpeakerFile.Contents(names,sources) { ParticipantIds = ids, ManualNames = manual },cancellationToken).ConfigureAwait(false);
         await TranscriptWriter.WriteAsync(directory,await ReadTitleAsync(root,cancellationToken),document,names,cancellationToken).ConfigureAwait(false);
+        EventActions.Notify(settings(), "meeting.updated", root);
         SessionsChanged?.Invoke(this,EventArgs.Empty);
     }
 

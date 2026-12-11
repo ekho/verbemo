@@ -104,6 +104,7 @@ enum RecordingFragments {
         try SessionState.amend(dir, with: [pendingKey: try object(request), markersKey: try object(range),
             SessionState.Key.preserveAudioForRange: true, SessionState.Key.transcriptionFailed: nil,
             SessionState.Key.transcriptionAttempts: nil, SessionState.Key.transcriptionDeferred: nil])
+        EventAction.notify("meeting.updated", in: dir)
     }
 
     static func isPublished(_ request: TranscriptVersions.Request, metadata: [String: Any]?) -> Bool {

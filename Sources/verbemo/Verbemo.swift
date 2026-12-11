@@ -1050,6 +1050,7 @@ final class AppController {
             }
             try newSession.start(callAudio: callIntegrations.audioFactory(for: context.callObservation))
             session = newSession
+            EventAction.notify("meeting.created", in: newSession.dir)
             updates.activityDidChange()
             FileHandle.standardError.write(Data(
                 "● recording (\(trigger.rawValue)) → \(newSession.dir.path)\n".utf8
