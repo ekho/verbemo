@@ -73,12 +73,19 @@ transcription keeps source audio for retry. Local diarization also retains the
 lossless source and sidecars while its stage remains unfinished.
 The recordings window shows completed, pending and failed work.
 
-In the meeting player, open **Transcription range**, set the start and end,
-then choose **Apply and transcribe**. The new transcript uses the selected audio
-and keeps timestamps on the original recording. Choose **Full recording** to
-restore the whole range. When summaries are enabled, you can add an instruction
-such as “Skip the conversation about the weekend.” You can also change the
-instruction with **Create a new summary** using the existing transcript.
+Use the scissors beside **Stop** to select a fragment. Drag the handles on
+the waveform or enter the start and end times. The arrows beside **Start** step
+through utterance starts. The arrows beside **End** step through utterance ends
+and the end of the recording. Play listens to the selected interval. Verbemo
+remembers the applied markers when you reopen the meeting or switch versions.
+
+**Apply** creates a transcript version and a summary for the fragment, keeping
+timestamps on the original timeline. Whole utterances come from the full
+transcript. If either marker cuts through an utterance, Verbemo asks before
+transcribing the selected audio again. If there is no full transcript yet,
+choose **Transcribe the full recording and create fragment** to produce the
+full recording as version 1 and the fragment as version 2. Open version 1 to
+return to the untrimmed transcript and its summary.
 
 ## Local macOS development
 

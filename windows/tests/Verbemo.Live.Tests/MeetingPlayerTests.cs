@@ -12,67 +12,42 @@ namespace Verbemo.Live.Tests;
 public sealed class MeetingPlayerTests
 {
     [Fact]
-    public async Task Selected_generation_supplies_its_own_markers_and_inventory_refresh_keeps_drafts()
+    public void Version_changes_preserve_meeting_markers_and_editor_drafts() => WithPlayer((player, root) =>
     {
-        var meeting = Directory.CreateTempSubdirectory("verbemo-version-markers-").FullName;
-        try
-        {
-            var stamp = DateTimeOffset.UtcNow;
-            var old = new TranscriptDocument("local", "parakeet", stamp, [])
-                { Request = new("parakeet", new(50, 300), "Earlier instructions") };
-            File.WriteAllText(Path.Combine(meeting, "transcript.json"), JsonSerializer.Serialize(old));
-            await TranscriptVersions.ArchiveCurrentAsync(meeting);
-            var latest = old with { CreatedAt = stamp.AddMinutes(1), Request = new("parakeet", new(100, 600), "Current instructions") };
-            File.WriteAllText(Path.Combine(meeting, "transcript.json"), JsonSerializer.Serialize(latest));
-            File.WriteAllText(Path.Combine(meeting, TranscriptVersions.RequestFile),
-                JsonSerializer.Serialize(new TranscriptionRequest("parakeet", new(200, 900))));
-            var versions = await TranscriptVersions.ReadAsync(meeting);
-            using (var wav = new NAudio.Wave.WaveFileWriter(Path.Combine(meeting, "mic.wav"), new NAudio.Wave.WaveFormat(16000, 16, 1)))
-                wav.Write(new byte[32000], 0, 32000);
-            ApplicationWindowTests.OnSta(() =>
-            {
-                using var player = new MeetingPlayer();
-                var current = Assert.Single(versions, version => version.IsCurrent);
-                var pending = Assert.Single(versions, version => version.State == ProcessingStep.Pending);
-                var archived = Assert.Single(versions, version => version.Directory != meeting);
-                player.Load(meeting);
-                var editor = player.RangeEditor;
-                var instruction = RecordingActionsTests.Field<SummaryInstructionField>(editor, "instruction").Box;
-                var start = RecordingActionsTests.Field<TextBox>(editor, "start");
-                var end = RecordingActionsTests.Field<TextBox>(editor, "end");
-                player.ShowRange(current);
-                Assert.Equal("00:00.100", start.Text);
-                Assert.Equal("Current instructions", instruction.Text);
-                player.ShowRange(pending);
-                Assert.Equal("00:00.900", end.Text);
-                Assert.Empty(instruction.Text);
-                player.ShowRange(archived);
-                Assert.Equal("00:00.050", start.Text);
-                Assert.Equal("00:00.300", end.Text);
-                Assert.Equal("Earlier instructions", instruction.Text);
-                Assert.True(RecordingActionsTests.Field<Button>(editor, "apply").IsEnabled);
-                editor.IsExpanded = true;
-                start.Text = "00:00.075";
-                instruction.Text = "Draft instructions";
-                player.ShowRange(archived with { });
-                Assert.Equal("00:00.075", start.Text);
-                Assert.Equal("Draft instructions", instruction.Text);
-                Assert.True(editor.IsExpanded);
-            });
-        }
-        finally { Directory.Delete(meeting, true); }
-    }
+        var meeting = Path.Combine(root, "first");
+        var saved = new RecordingRange(100, 800);
+        File.WriteAllText(Path.Combine(meeting, RecordingFragments.MarkersFile), JsonSerializer.Serialize(saved));
+        player.Load(meeting);
+        var editor = player.RangeEditor;
+        Assert.Equal(saved, editor.PlaybackRange);
+        var other = new TranscriptVersion(meeting, "parakeet", DateTimeOffset.UtcNow, ProcessingStep.Done)
+            { Request = new("parakeet", new(250, 520)) };
+        player.ShowRange(other);
+        editor.SetDuration(1000);
+        editor.Begin();
+        editor.MoveHandle(true, 300);
+        player.ShowRange(other with { CreatedAt = other.CreatedAt.AddMinutes(1) });
+        Assert.Equal(new RecordingRange(300, 800), editor.PlaybackRange);
+        Assert.True(editor.Editing);
+        player.Load(Path.Combine(root, "second"));
+        Assert.Equal(RecordingRange.Full, editor.PlaybackRange);
+        Assert.False(editor.Editing);
+    });
 
     [Fact]
     public void Volume_and_speed_survive_switching_meetings() => WithPlayer((player, root) =>
     {
         player.Load(Path.Combine(root, "first"));
-        var controls = ((DockPanel)((StackPanel)player.Child).Children[0]).Children;
+        var controls = ((StackPanel)player.Child).Children.OfType<WrapPanel>().Single().Children;
         controls.OfType<Slider>().Single(slider => System.Windows.Automation.AutomationProperties.GetName(slider)
             == Verbemo.Core.Localization.Localized.T("Playback volume", "Громкость воспроизведения")).Value = 0;
         controls.OfType<ComboBox>().Single().SelectedIndex = 4;
         player.Load(Path.Combine(root, "second"));
-        Until(() => RecordingActionsTests.Field<ClockGroup>(player, "clock").IsPaused, player);
+        Until(() =>
+        {
+            var clock = RecordingActionsTests.Field<ClockGroup>(player, "clock");
+            return clock.IsPaused && clock.Controller!.SpeedRatio == 2;
+        }, player);
         Assert.All(RecordingActionsTests.Field<List<MediaPlayer>>(player, "players"), track => Assert.Equal(0, track.Volume));
         Assert.Equal(2, RecordingActionsTests.Field<ClockGroup>(player, "clock").Controller!.SpeedRatio);
     });
@@ -91,6 +66,55 @@ public sealed class MeetingPlayerTests
         Assert.InRange(RecordingActionsTests.Field<ClockGroup>(player, "clock").CurrentTime!.Value.TotalSeconds, .24, .26);
         Assert.InRange(RecordingActionsTests.Field<Slider>(player, "position").Value, .24, .26);
     });
+
+    [AudioPlaybackFact]
+    public void Draft_and_applied_ranges_bound_native_playback_and_stop_resets_to_start() => WithPlayer((player, root) =>
+    {
+        player.Load(Path.Combine(root, "first"));
+        var editor = player.RangeEditor;
+        Until(() => RecordingActionsTests.Field<Button>(player, "trim").IsEnabled, player);
+        editor.Begin();
+        editor.MoveHandle(true, 200);
+        editor.MoveHandle(false, 600);
+        player.Seek(.8, false);
+        var position = RecordingActionsTests.Field<Slider>(player, "position");
+        Until(() => Math.Abs(position.Value - .6) < .02, player);
+        editor.Accept(new RecordingRange(200, 600));
+        var stop = RecordingActionsTests.Field<Button>(player, "stop");
+        stop.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+        Until(() => Math.Abs(position.Value - .2) < .02 && RecordingActionsTests.Field<ClockGroup>(player, "clock").IsPaused, player);
+        var play = RecordingActionsTests.Field<Button>(player, "play");
+        play.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+        Until(() => position.Value > .27, player);
+        var clock = RecordingActionsTests.Field<ClockGroup>(player, "clock");
+        Assert.Equal(TimeSpan.FromMilliseconds(600), clock.Timeline.Duration.TimeSpan);
+        play.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+        var paused = position.Value;
+        play.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+        Assert.True(position.Value >= paused - .01);
+        Until(() => clock.IsPaused && Math.Abs(position.Value - .6) < .02, player);
+        play.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+        Until(() => !clock.IsPaused && position.Value > .21 && position.Value < .6, player);
+        Until(() => clock.IsPaused && Math.Abs(position.Value - .6) < .02, player);
+    });
+
+    [Fact]
+    public void Waveform_peaks_follow_the_recorded_signal_and_track_offset()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".wav");
+        try
+        {
+            using (var writer = new NAudio.Wave.WaveFileWriter(path, new NAudio.Wave.WaveFormat(8000, 16, 1)))
+            {
+                for (int i = 0; i < 8000; i++) writer.WriteSample(i < 4000 ? .75f : 0);
+            }
+            var peaks = RecordingWaveform.ReadPeaks([(path, 1)], default);
+            Assert.All(peaks.Take(800), p => Assert.Equal(0f, p));
+            Assert.InRange(peaks[950], .74f, .76f);
+            Assert.All(peaks.Skip(1201), p => Assert.Equal(0f, p));
+        }
+        finally { File.Delete(path); }
+    }
 
     public sealed class AudioPlaybackFactAttribute : FactAttribute
     {
@@ -119,7 +143,16 @@ public sealed class MeetingPlayerTests
             try { test(player, root); }
             finally { window.Close(); }
         }
-        finally { Directory.Delete(root, true); }
+        finally
+        {
+            // The waveform worker closes its decoder off the UI thread after cancellation.
+            ApplicationWindowTests.Until(() =>
+            {
+                if (!Directory.Exists(root)) return true;
+                try { Directory.Delete(root, true); return true; }
+                catch (IOException) { return false; }
+            });
+        }
     });
 
     private static void Until(Func<bool> condition, MeetingPlayer player)
@@ -133,6 +166,10 @@ public sealed class MeetingPlayerTests
         Assert.True(condition(), "Timed out waiting for the native media clock. "
             + RecordingActionsTests.Field<TextBlock>(player, "error").Text
             + "; audio-devices=" + NAudio.Wave.WaveOut.DeviceCount
+            + "; position=" + RecordingActionsTests.Field<Slider>(player, "position").Value
+            + "; maximum=" + RecordingActionsTests.Field<Slider>(player, "position").Maximum
+            + "; native=" + RecordingActionsTests.Field<ClockGroup>(player, "clock").CurrentTime
+            + "; range=" + player.RangeEditor.PlaybackRange
             + "; paused=" + RecordingActionsTests.Field<ClockGroup>(player, "clock").IsPaused
             + "; durations=" + string.Join(",", RecordingActionsTests.Field<List<MediaPlayer>>(player, "players").Select(track => track.NaturalDuration)));
     }

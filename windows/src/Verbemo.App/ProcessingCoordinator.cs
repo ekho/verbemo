@@ -36,7 +36,7 @@ public sealed record ProcessingLedger(
 /// every backend at every launch for ever. The on_stop command runs once, after
 /// names and summary are done or definitively skipped.
 /// </remarks>
-public sealed class ProcessingCoordinator : IAsyncDisposable
+public sealed partial class ProcessingCoordinator : IAsyncDisposable
 {
     public const int TranscribeAttemptLimit = 3;
     public const int LanguageModelAttemptLimit = 5;
@@ -206,7 +206,7 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
     {
         if (Path.GetFileName(directory).StartsWith('.')) return false;
         if (!File.Exists(Path.Combine(directory, "meta.json")) || File.Exists(Path.Combine(directory, ".recording.json"))) return false;
-        if (Has(directory, "transcribe.failed")) return false;
+        if (Has(directory, "transcribe.failed") || Has(directory, "summary.failed") && Has(directory, TranscriptVersions.RequestFile)) return false;
         if (Has(directory, "transcribe.off")) return !ReadLedger(directory).HookRan;
         if (!Has(directory, "transcript.json") || Has(directory, TranscriptVersions.RequestFile)) return true;
         var current = settings();
@@ -327,9 +327,14 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
         CancellationToken cancellationToken = default, string? summaryInstruction = null) =>
         QueueRetranscriptionAsync(directory, engine, range.Validate(), cancellationToken, summaryInstruction);
 
+    public Task ApplyFragmentAsync(string directory, RecordingRange range, FragmentPlan consentedPlan,
+        string? summaryInstruction = null, CancellationToken cancellationToken = default) =>
+        QueueRetranscriptionAsync(directory, null, range.Validate(), cancellationToken, summaryInstruction, consentedPlan);
+
     private async Task QueueRetranscriptionAsync(string directory, string? engine, RecordingRange? range,
-        CancellationToken cancellationToken, string? summaryInstruction)
+        CancellationToken cancellationToken, string? summaryInstruction, FragmentPlan? consentedPlan = null)
     {
+        var fragment = consentedPlan.HasValue;
         directory = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
         lock (queueLock)
         {
@@ -344,14 +349,24 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
         {
             if (Has(directory, ".recording.json"))
                 throw new InvalidOperationException(T("Stop recording before transcribing.", "Завершите запись перед расшифровкой."));
-            var previous = TranscriptionRequest.Read(directory) ?? TranscriptionRequest.ReadApplied(directory);
+            var pending = TranscriptionRequest.Read(directory);
+            if (pending is not null && (fragment || pending.FragmentId is not null))
+                throw new InvalidOperationException(T("Finish the pending transcription first.", "Сначала завершите ожидающую расшифровку."));
+            if (fragment && (!configReadable() || MeetingEgress.Route(EgressPurpose.Summary, settings()) is null))
+                throw new InvalidOperationException(T("Configure summaries before creating a fragment.", "Настройте создание сводок перед сохранением фрагмента."));
+            if (fragment && (await RecordingFragments.PlanAsync(directory, range!, cancellationToken).ConfigureAwait(false)).Plan != consentedPlan)
+                throw new InvalidOperationException(T("The full transcript changed. Apply the markers again.",
+                    "Полная расшифровка изменилась. Примените границы ещё раз."));
+            var previous = pending ?? TranscriptionRequest.ReadApplied(directory);
             range ??= previous?.Range ?? RecordingRange.Full;
-            var audio = await LoadAudioAsync(directory, cancellationToken).ConfigureAwait(false);
-            if (!audio.HasAudio)
+            var hasAudio = fragment
+                ? Directory.EnumerateFiles(directory).Any(path => !Path.GetFileName(path).StartsWith('.') && IsMedia(path))
+                : (await LoadAudioAsync(directory, cancellationToken).ConfigureAwait(false)).HasAudio;
+            if (!hasAudio)
                 throw new InvalidOperationException(T(
                     "This session's audio was not kept, so there is nothing to transcribe again.",
                     "Звук этой записи не сохранён, расшифровывать заново нечего."));
-            ProviderCache.Clear(directory);
+            if (!fragment) ProviderCache.Clear(directory);
             foreach (var file in new[] { "transcribe.failed", "transcribe.deferred", "transcribe.off",
                          "speakers.failed", "speakers.deferred", "summary.failed", "summary.deferred" })
                 File.Delete(Path.Combine(directory, file));
@@ -362,7 +377,8 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
             WriteLedger(directory, new ProcessingLedger(HookRan: ReadLedger(directory).HookRan));
             var request = new TranscriptionRequest(engine, range == RecordingRange.Full ? null : range,
                 string.IsNullOrWhiteSpace(summaryInstruction) ? null : summaryInstruction.Trim(),
-                previous?.PreserveAudio == true || previous?.Range is not null || range != RecordingRange.Full);
+                fragment || previous?.PreserveAudio == true || previous?.Range is not null || range != RecordingRange.Full,
+                fragment ? Guid.NewGuid() : null, consentedPlan);
             await AtomicFiles.WriteJsonAsync(Path.Combine(directory, TranscriptVersions.RequestFile), request, cancellationToken).ConfigureAwait(false);
             accepted = true;
         }
@@ -562,7 +578,7 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
 
         if (!Has(directory, "transcript.json") || Has(directory, TranscriptVersions.RequestFile))
         {
-            if (Has(directory, "transcribe.failed")) return;
+            if (Has(directory, "transcribe.failed") || Has(directory, "summary.failed") && Has(directory, TranscriptVersions.RequestFile)) return;
             if (!current.Transcription.Enabled && !Has(directory, TranscriptVersions.RequestFile))
             {
                 await AtomicFiles.WriteTextAsync(Path.Combine(directory, "transcribe.off"), "disabled", cancellationToken).ConfigureAwait(false);
@@ -576,7 +592,7 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
         }
 
         var transcript = await ReadTranscriptAsync(directory, cancellationToken).ConfigureAwait(false);
-        var namesSettled = await NameSpeakersAsync(directory, title, transcript, cancellationToken).ConfigureAwait(false);
+        var namesSettled = transcript.Request?.FragmentId is not null || await NameSpeakersAsync(directory, title, transcript, cancellationToken).ConfigureAwait(false);
         var summarySettled = await SummarizeAsync(directory, cancellationToken).ConfigureAwait(false);
         if (!namesSettled || !summarySettled) return;
 
@@ -588,27 +604,27 @@ public sealed class ProcessingCoordinator : IAsyncDisposable
     private async Task<bool> TranscribeAsync(string directory, string title, ProcessingLedger ledger, CancellationToken cancellationToken)
     {
         var current = settings();
-        Publish(directory, "transcribing", T("Transcribing…", "Расшифровываю…"), true);
         RangedSessionAudio.Recover(directory);
-        var audio = await LoadAudioAsync(directory, cancellationToken).ConfigureAwait(false);
-        if (!audio.HasAudio)
-        {
-            await GiveUpAsync(directory, T("No track in this recording has any audio.", "Ни на одной дорожке записи нет звука."), cancellationToken).ConfigureAwait(false);
-            return false;
-        }
-
         var request = TranscriptionRequest.Read(directory);
         var engine = request?.Engine ?? ReadText(directory, "transcribe.engine") ?? current.Transcription.Engine;
-        var plan = EngineResolver.Plan(engine, current.Transcription.Cloud, current.Transcription.LocalEngine,
-            provider => !string.IsNullOrWhiteSpace(secrets.Get(provider)), models.IsReady);
-        if (!plan.Usable)
-        {
-            await DeferAsync(directory, "transcribe.deferred", plan.Missing!, cancellationToken).ConfigureAwait(false);
-            return false;
-        }
-
         try
         {
+            if (request?.FragmentId is not null)
+                return await CreateFragmentAsync(directory, title, request, cancellationToken).ConfigureAwait(false);
+            Publish(directory, "transcribing", T("Transcribing…", "Расшифровываю…"), true);
+            var audio = await LoadAudioAsync(directory, cancellationToken).ConfigureAwait(false);
+            if (!audio.HasAudio)
+            {
+                await GiveUpAsync(directory, T("No track in this recording has any audio.", "Ни на одной дорожке записи нет звука."), cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+            var plan = EngineResolver.Plan(engine, current.Transcription.Cloud, current.Transcription.LocalEngine,
+                provider => !string.IsNullOrWhiteSpace(secrets.Get(provider)), models.IsReady);
+            if (!plan.Usable)
+            {
+                await DeferAsync(directory, "transcribe.deferred", plan.Missing!, cancellationToken).ConfigureAwait(false);
+                return false;
+            }
             var selectedRequest = request ?? TranscriptionRequest.ReadApplied(directory);
             var range = selectedRequest?.Range ?? RecordingRange.Full;
             using var selected = RangedSessionAudio.Prepare(audio, range, cancellationToken);

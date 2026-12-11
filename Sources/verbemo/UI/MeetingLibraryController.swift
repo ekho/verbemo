@@ -980,8 +980,11 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
             panel.beginSheet(saved.sheet.window)
             return
         }
-        let sheet = SummaryRegenerationSheet(onSettings: { [weak self] in self?.onNavigateSettings?(.summary) }, run: { request in
+        let sheet = SummaryRegenerationSheet(onSettings: { [weak self] in self?.onNavigateSettings?(.summary) }, run: { [weak self] request in
             try await PostProcessor.regenerateSummary(dir, request: request)
+            if dir == item.dir, try RecordingFragments.pending(in: item.dir) != nil {
+                self?.onRetranscribe?(item.dir)
+            }
         }, onFailure: { [weak self] error in
             guard let self else { return }
             setWorking(false, in: item.dir)
@@ -1344,7 +1347,7 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         }
         if let index = versions.firstIndex(where: { key($0) == versionKey }) {
             versionSelector.selectItem(at: index)
-        } else if let index = versions.lastIndex(where: { !$0.isRequest }) {
+        } else if let index = versions.firstIndex(where: { $0.isCurrent }) {
             versionSelector.selectItem(at: index)
         }
         versionSelector.isEnabled = !versions.isEmpty
@@ -1567,9 +1570,13 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         let item = selected
         let actions = currentActions
         moreButton.isEnabled = item != nil
-        finishButton.isEnabled = !actions.isBusy && (selectedVersion?.isRequest == true
+        let canResumeFragment = item.map {
+            artifactDirectory == $0.dir && SessionState.value($0.dir, RecordingFragments.pendingKey) != nil
+        } ?? false
+        let hasOutstandingWork = selectedVersion?.isRequest == true
             ? item?.transcript.isOutstanding ?? false
-            : artifactDirectory.map { !PostProcessor.outstanding($0, retryFailed: true).isEmpty } ?? item?.isOutstanding ?? false)
+            : artifactDirectory.map { !PostProcessor.outstanding($0, retryFailed: true).isEmpty } ?? item?.isOutstanding ?? false
+        finishButton.isEnabled = !actions.isBusy && (canResumeFragment || hasOutstandingWork)
         finishButton.isHidden = !finishButton.isEnabled
         let state = item.flatMap { DiarizationState.read($0.dir) }
         let actionable = !actions.isBusy && item?.unreadableDiarization != true
@@ -1611,16 +1618,25 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         let editor = audioPlayer.rangeEditor
         editor.onApply = nil
         guard let item, item.hasAudio else { return }
-        let versionID = selectedVersion.map { key($0) + "#" + String($0.createdAt.timeIntervalSinceReferenceDate) } ?? item.dir.path
+        let meetingID = item.dir.path
         let markers: (range: RecordingRange?, instruction: String?)
-        do { markers = try selectedMarkers(in: item.dir) }
-        catch {
-            audioPlayer.setRange(nil, instruction: nil, versionID: versionID, blocker: localised("Could not read the saved markers.", "Не удалось прочитать сохранённые метки."))
+        let source: Transcript?
+        let pending: TranscriptVersions.Request?
+        do {
+            pending = try RecordingFragments.pending(in: item.dir)
+            markers = (try RecordingFragments.markers(in: item.dir),
+                       try pending?.summaryInstruction ?? TranscriptVersions.readRequest(item.dir)?.summaryInstruction
+                       ?? TranscriptVersions.appliedSummaryInstruction(in: item.dir))
+            source = try RecordingFragments.fullTranscript(in: item.dir, versions: versions)
+        } catch {
+            audioPlayer.setRange(nil, instruction: nil, versionID: meetingID,
+                                 blocker: localised("Could not read the recording markers or full transcript.",
+                                                    "Не удалось прочитать маркеры или полную расшифровку."))
             editor.destination.stringValue = ""
             return
         }
         let choice = TranscriptVersions.Request.capture(engine: EngineResolver.configuredEngine(for: item.dir))
-        editor.instruction.isHidden = !actions.summaryEnabled
+        editor.showsSummaryInstruction = actions.summaryEnabled
         let settings = Config.summary()
         let summaryDestination: String
         if !actions.summaryEnabled {
@@ -1635,20 +1651,73 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         editor.destination.stringValue = Self.rangeAudioDestination(engine: choice.engine,
             cloud: EngineResolver.cloudProvider(configured: choice.engine),
             supportsLocalModels: Platform.supportsLocalModels) + " " + summaryDestination
-        let checking = rangeSubmission == item.dir
-        audioPlayer.setRange(markers.range, instruction: markers.instruction, versionID: versionID,
-                             blocker: checking ? localised("Checking model…", "Проверяю модель…") : actions.reason(for: .retranscribe))
+        let blocker = rangeSubmission == item.dir
+            ? localised("Preparing the fragment…", "Подготовка фрагмента…")
+            : Self.fragmentBlocker(actions, fragmentPending: pending != nil)
+        audioPlayer.setRange(markers.range, instruction: markers.instruction, versionID: meetingID,
+                             blocker: blocker, segments: source?.segments ?? [])
         editor.onApply = { [weak self] range, instruction in
-            guard let self, selected?.dir == item.dir, rangeSubmission == nil,
-                  currentActions.reason(for: .retranscribe) == nil else { return }
+            guard let self, let range, selected?.dir == item.dir, rangeSubmission == nil else { return }
             rangeSubmission = item.dir
             updateButtons()
-            let request = TranscriptVersions.Request(engine: choice.engine, diarization: choice.diarization,
-                                                     range: range, summaryInstruction: instruction)
             Task { @MainActor in
                 defer { rangeSubmission = nil; updateButtons() }
-                await submitRetranscription(request, for: item)
+                await applyFragment(range, instruction: instruction, choice: choice, source: source, for: item)
             }
+        }
+    }
+
+    private static func fragmentBlocker(_ actions: MeetingActionState, fragmentPending: Bool) -> String? {
+        // Reusing complete utterances requires no speech recognizer. Check that
+        // setting only after the actual interval is known.
+        var availability = actions
+        availability.transcriptionEnabled = true
+        if let reason = availability.reason(for: .retranscribe) { return reason }
+        if fragmentPending || actions.hasPendingTranscript {
+            return localised("Wait for the queued version.", "Дождитесь обработки версии в очереди.")
+        }
+        if !actions.summaryEnabled {
+            return localised("Enable a summary service in Settings to create a fragment.",
+                             "Чтобы создать фрагмент, включите создание сводок в настройках.")
+        }
+        return nil
+    }
+
+    private func applyFragment(_ range: RecordingRange, instruction: String?,
+                               choice: TranscriptVersions.Request, source: Transcript?, for item: SessionInventory.Item) async {
+        do {
+            let plan = try RecordingFragments.plan(in: item.dir, range: range)
+            if let reason = try Self.fragmentBlocker(currentActions, fragmentPending: RecordingFragments.pending(in: item.dir) != nil) { say(reason, about: item); return }
+            if plan != .reuseSegments {
+                if let reason = currentActions.reason(for: .retranscribe) { say(reason, about: item); return }
+                guard panel.attachedSheet == nil else { return }
+                let alert = NSAlert()
+                let action: String
+                if plan == .needsFullTranscript {
+                    alert.messageText = localised("Create the full transcript first?", "Сначала расшифровать всю запись?")
+                    alert.informativeText = localised(
+                        "Version 1 will contain the full recording. Verbemo will create version 2 and its summary from your selection, transcribing the selected audio again if a marker cuts through speech.",
+                        "В версии 1 сохранится полная запись со сводкой. Для версии 2 Verbemo возьмёт выбранные реплики и создаст сводку. Если граница разрежет реплику, потребуется распознать выделенный звук ещё раз.")
+                    action = localised("Transcribe the full recording and create fragment", "Расшифровать всю запись и создать фрагмент")
+                } else {
+                    alert.messageText = localised("Transcribe this fragment again?", "Расшифровать фрагмент заново?")
+                    alert.informativeText = RecordingFragments.hasUntimedSpeech(in: source?.segments ?? []) ? localised(
+                        "Some utterances have no reliable timestamps. Verbemo will transcribe the selected audio and create its summary.",
+                        "У части реплик нет точных меток времени. Verbemo расшифрует выделенный звук и создаст сводку.") : localised(
+                        "A marker lies inside an utterance. Verbemo will transcribe the selected audio and create a summary for the new version.",
+                        "Граница проходит внутри реплики. Verbemo заново расшифрует выделенное аудио и создаст сводку для новой версии.")
+                    action = localised("Transcribe and create summary", "Расшифровать и создать сводку")
+                }
+                alert.addButton(withTitle: action)
+                alert.addButton(withTitle: localised("Back to markers", "Вернуться к границам")).keyEquivalent = "\u{1b}"
+                guard await alert.beginJournalSheetModal(for: panel) == .alertFirstButtonReturn else { return }
+            }
+            guard !terminating, selected?.dir == item.dir else { return }
+            let request = RecordingFragments.request(engine: choice.engine, diarization: choice.diarization,
+                                                     range: range, summaryInstruction: instruction, plan: plan)
+            await submitRetranscription(request, for: item, checkModel: plan != .reuseSegments)
+        } catch {
+            say(error.localizedDescription, about: item)
         }
     }
 
@@ -1950,8 +2019,9 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         }
     }
 
-    private func submitRetranscription(_ request: TranscriptVersions.Request, for item: SessionInventory.Item) async {
-        if let why = await RetranscriptionOptionsView.refusal(for: request) {
+    private func submitRetranscription(_ request: TranscriptVersions.Request, for item: SessionInventory.Item,
+                                       checkModel: Bool = true) async {
+        if checkModel, let why = await RetranscriptionOptionsView.refusal(for: request) {
             say(why, about: item)
             return
         }
@@ -1960,7 +2030,10 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
             say(why, about: item)
             return
         }
-        if selected?.dir == item.dir { audioPlayer.closeRangeEditor() }
+        if selected?.dir == item.dir {
+            if request.fragmentID != nil { versionKey = nil }
+            audioPlayer.closeRangeEditor()
+        }
         onRetranscribe?(item.dir)
         reload()
     }

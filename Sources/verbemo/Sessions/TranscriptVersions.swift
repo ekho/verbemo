@@ -28,9 +28,13 @@ enum TranscriptVersions {
         let diarization: DiarizationState.Request?
         let range: RecordingRange?
         let summaryInstruction: String?
+        let fragmentID: UUID?
+        let fragmentPlan: RecordingFragments.Plan?
 
         init(engine: String, diarization: DiarizationState.Request?, range: RecordingRange? = nil,
-             summaryInstruction: String? = nil) {
+             summaryInstruction: String? = nil, fragmentID: UUID? = nil, fragmentPlan: RecordingFragments.Plan? = nil) {
+            self.fragmentID = fragmentID
+            self.fragmentPlan = fragmentPlan
             self.engine = engine
             self.diarization = diarization
             self.range = range
@@ -54,8 +58,18 @@ enum TranscriptVersions {
                                summaryInstruction: TranscriptVersions.appliedSummaryInstruction(in: dir))
         }
 
-        func write(to dir: URL) throws {
+        func validate() throws {
             try range?.validate()
+            guard EngineResolver.knownEngines.contains(engine),
+                  (fragmentID == nil) == (fragmentPlan == nil), fragmentID == nil || range != nil,
+                  diarization.map({ $0.engine == engine && $0.threshold.isFinite
+                      && (0.3...1.2).contains($0.threshold) }) ?? true else {
+                throw CocoaError(.coderReadCorrupt)
+            }
+        }
+
+        func write(to dir: URL) throws {
+            try validate()
             try JSONEncoder().encode(self).write(
                 to: dir.appendingPathComponent(requestFile), options: .atomic)
         }
@@ -69,12 +83,7 @@ enum TranscriptVersions {
             return .capture(engine: text)
         }
         let request = try JSONDecoder().decode(Request.self, from: data)
-        try request.range?.validate()
-        guard EngineResolver.knownEngines.contains(request.engine),
-              request.diarization.map({ $0.engine == request.engine && $0.threshold.isFinite
-                  && (0.3...1.2).contains($0.threshold) }) ?? true else {
-            throw CocoaError(.coderReadCorrupt)
-        }
+        try request.validate()
         return request
     }
 
@@ -100,7 +109,7 @@ enum TranscriptVersions {
     static let journalDirectory = ".transcript-commit"
     private static let transactionFiles: Set<String> = [
         "transcript.json", "transcript.md", SpeakerNames.file, "meta.json",
-        "asr.json", "diarization.json", DiarizationArtifacts.candidateFile, requestFile,
+        "asr.json", "diarization.json", "summary.md", DiarizationArtifacts.candidateFile, requestFile,
     ]
 
     private static func rejectSymbolicLinks(_ urls: [URL]) throws {
@@ -120,6 +129,8 @@ enum TranscriptVersions {
         let isRequest: Bool
         var diarization: DiarizationState.Request? = nil
         var hasSavedRequest = false
+        var isFragment = false
+        var sequence = 0
 
         var title: String {
             let name = RecordingsEngineName.name(engine)
@@ -130,7 +141,8 @@ enum TranscriptVersions {
             let stamp = formatter.string(from: createdAt)
             let speakers = hasSavedRequest ? " · " + (diarization?.model.title
                 ?? localised("Diarization off", "Без диаризации")) : ""
-            return (isRequest ? "\(name) · \(state.described)" : "\(name) · \(stamp)") + speakers
+            let fragment = isFragment ? localised("Fragment · ", "Фрагмент · ") : ""
+            return fragment + (isRequest ? "\(name) · \(state.described)" : "\(name) · \(stamp)") + speakers
         }
     }
 
@@ -153,14 +165,23 @@ enum TranscriptVersions {
                archivedData == currentData,
                archiveID(archivedData, in: folder) == currentID { return nil }
             return version(in: folder, current: false)
-        }.sorted { ($0.createdAt, $0.dir.path) < ($1.createdAt, $1.dir.path) }
+        }.sorted { ($0.sequence, $0.createdAt, $0.dir.path) < ($1.sequence, $1.createdAt, $1.dir.path) }
         if let current = version(in: dir, current: true) { versions.append(current) }
-        if isRequested(dir) {
-            let engine = (try? readRequest(dir))?.engine
+        if versions.contains(where: \.isFragment),
+           let full = versions.firstIndex(where: { !$0.isFragment && DiarizationState.persisted(in: $0.dir).isFinal }),
+           full != 0 {
+            let original = versions.remove(at: full)
+            versions.insert(original, at: 0)
+        }
+        let fragment = try? RecordingFragments.pending(in: dir)
+        let awaitingFragment = fragment.map { !RecordingFragments.isPublished($0, metadata: SessionState.read(dir)) } ?? false
+        if isRequested(dir) || awaitingFragment {
+            let request = (try? readRequest(dir)) ?? fragment
+            let engine = request?.engine
             let created = (try? dir.appendingPathComponent(requestFile).resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
             versions.append(Version(dir: dir, engine: engine ?? Config.transcriptionEngine(), model: "",
                 createdAt: created, state: requestState(dir), isCurrent: false, isRequest: true,
-                diarization: (try? readRequest(dir))?.diarization, hasSavedRequest: true))
+                diarization: request?.diarization, hasSavedRequest: true, isFragment: fragment != nil))
         }
         return versions
     }
@@ -170,16 +191,20 @@ enum TranscriptVersions {
             return .failed(failure)
         }
         if SessionState.value(dir, SessionState.Key.transcriptionDeferred) as? Bool == true { return .deferred }
-        return Config.transcriptionEnabled() ? .pending : .off
+        return Config.transcriptionEnabled() || SessionState.value(dir, RecordingFragments.pendingKey) != nil ? .pending : .off
     }
 
     private static func version(in dir: URL, current: Bool) -> Version? {
         guard let transcript = PostProcessor.readTranscript(dir) else { return nil }
+        let metadata = SessionState.read(dir)
+        let saved = metadata?[requestKey] as? [String: Any]
         return Version(dir: dir, engine: transcript.engine, model: transcript.model,
             createdAt: creationDate(transcript.created_at),
             state: .done, isCurrent: current, isRequest: false,
             diarization: DiarizationState.read(dir)?.request,
-            hasSavedRequest: SessionState.value(dir, requestKey) != nil)
+            hasSavedRequest: saved != nil,
+            isFragment: saved?["range"] is [String: Any],
+            sequence: metadata?["transcript_version_sequence"] as? Int ?? 0)
     }
 
     private static func creationDate(_ value: String) -> Date {
@@ -203,6 +228,9 @@ enum TranscriptVersions {
     /// identity without changing the canonical transcript or sidecar hashes.
     private static func archiveID(_ data: Data, in dir: URL) -> String {
         let jsonHash = id(data)
+        let request = SessionState.value(dir, requestKey) as? [String: Any]
+        let generation = (request?["fragmentID"] as? String).flatMap(UUID.init(uuidString:))
+        let base = generation.map { id(Data("\(jsonHash)|\($0.uuidString)".utf8)) } ?? jsonHash
         guard let timeline = try? Data(contentsOf: dir.appendingPathComponent(
             DiarizationArtifacts.timelineFile)),
               let identity = try? JSONDecoder().decode(TimelineIdentity.self, from: timeline),
@@ -210,8 +238,8 @@ enum TranscriptVersions {
               identity.transcriptSHA256 == jsonHash,
               identity.generationFingerprint.count == 64,
               identity.generationFingerprint.allSatisfy({ $0.isHexDigit })
-        else { return jsonHash }
-        return id(Data("verbemo-transcript-version-v1\u{1f}\(jsonHash)\u{1f}\(identity.generationFingerprint)".utf8))
+        else { return base }
+        return id(Data("verbemo-transcript-version-v1\u{1f}\(base)\u{1f}\(identity.generationFingerprint)".utf8))
     }
 
     /// Publish a complete snapshot with a directory rename. Hidden staging folders
@@ -242,6 +270,8 @@ enum TranscriptVersions {
             if fm.fileExists(atPath: source.path) { try fm.copyItem(at: source, to: staging.appendingPathComponent(file)) }
         }
         if var meta = SessionState.read(staging) {
+            meta.removeValue(forKey: RecordingFragments.pendingKey)
+            meta.removeValue(forKey: RecordingFragments.markersKey)
             meta["transcript_session_name"] = dir.lastPathComponent
             try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
                 .write(to: staging.appendingPathComponent("meta.json"), options: .atomic)
@@ -256,7 +286,8 @@ enum TranscriptVersions {
     static func commit(
         _ transcript: Transcript, to dir: URL,
         sidecars: [String: Data?] = [:], metadata: [String: Any?] = [:],
-        preserveRemoteNames: Bool = true
+        preserveRemoteNames: Bool = true, sourceNames: SpeakerNames? = nil, summary: String? = nil,
+        archivePrevious: Bool = true
     ) throws {
         try SessionLock.withLock(dir) {
             try recover(dir)
@@ -267,7 +298,7 @@ enum TranscriptVersions {
             let json = try encoder.encode(transcript)
             if oldJSON == json, !isRequested(dir), sidecars.isEmpty, metadata.isEmpty { return }
 
-            let archive = try archiveCurrent(dir)
+            if archivePrevious { try archiveCurrent(dir) }
             let manual = SpeakerNames.read(from: dir)?.speakers.filter {
                 $0.value.source == .manual || $0.value.source == .integration
             } ?? [:]
@@ -281,20 +312,26 @@ enum TranscriptVersions {
                 else { retained = entry.manualName.map { SpeakerNames.Entry(name: $0, source: .manual) } }
                 result[label] = retained
             }
-            let names = retained.isEmpty ? nil : SpeakerNames(speakers: retained)
+            let names = sourceNames ?? (retained.isEmpty ? nil : SpeakerNames(speakers: retained))
             let title = SessionState.value(dir, "transcript_session_name") as? String
                 ?? dir.lastPathComponent
             guard var nextMeta = SessionState.read(dir) else {
                 throw SessionState.StateError.unreadable(dir.appendingPathComponent("meta.json"))
             }
-            if let request = try readRequest(dir) {
+            let request = try readRequest(dir)
+            if archivePrevious, nextMeta[RecordingFragments.pendingKey] != nil || nextMeta["transcript_version_sequence"] != nil {
+                let previous = nextMeta["transcript_version_sequence"] as? Int ?? 0
+                guard previous < Int.max else { throw CocoaError(.coderReadCorrupt) }
+                nextMeta["transcript_version_sequence"] = previous + 1
+            }
+            if let request {
                 nextMeta[requestKey] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request))
                 nextMeta[SessionState.Key.transcriptionEngine] = request.engine
                 if request.range != nil { nextMeta[SessionState.Key.preserveAudioForRange] = true }
             }
             if isRequested(dir) || oldJSON != nil {
                 let reset: [String: Any?] = [
-                    SessionState.Key.summaryStale: archive != nil && fm.fileExists(atPath: dir.appendingPathComponent("summary.md").path) ? true : nil,
+                    SessionState.Key.summaryStale: oldJSON != nil && fm.fileExists(atPath: dir.appendingPathComponent("summary.md").path) ? true : nil,
                     SessionState.Key.speakersStatus: nil, SessionState.Key.summaryStatus: nil,
                     SessionState.Key.summaryManual: nil,
                     SessionState.Key.speakersFailedFor: nil, SessionState.Key.summaryFailedFor: nil,
@@ -309,6 +346,10 @@ enum TranscriptVersions {
             for (key, value) in metadata {
                 if let value { nextMeta[key] = value } else { nextMeta.removeValue(forKey: key) }
             }
+            if summary != nil {
+                nextMeta.removeValue(forKey: SessionState.Key.summaryStale)
+                nextMeta.removeValue(forKey: RecordingFragments.pendingKey)
+            }
             let meta = try JSONSerialization.data(withJSONObject: nextMeta, options: [.prettyPrinted, .sortedKeys])
             let namesData = try names.map { try encoder.encode($0) }
             var next: [String: Data?] = [
@@ -317,6 +358,10 @@ enum TranscriptVersions {
                 SpeakerNames.file: namesData,
                 "meta.json": meta,
             ]
+            if request?.fragmentID != nil {
+                // A failed summary for this new fragment must never display its predecessor's text.
+                next.updateValue(summary.map { Data($0.utf8) }, forKey: "summary.md")
+            }
             for (file, data) in sidecars {
                 guard ["asr.json", "diarization.json"].contains(file) else {
                     throw CocoaError(.fileWriteInvalidFileName)

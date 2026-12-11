@@ -2,10 +2,11 @@ import AppKit
 
 @MainActor
 final class SummaryInstructionView: NSStackView {
-    let field = NSTextField()
+    let field: NSTextField
     var text: String { field.currentEditor()?.string ?? field.stringValue }
 
-    init() {
+    init(showsLabel: Bool = true, field: NSTextField = NSTextField()) {
+        self.field = field
         super.init(frame: .zero)
         let label = NSTextField(labelWithString: localised(
             "Summary instructions (optional)", "Инструкция для сводки (необязательно)"))
@@ -22,7 +23,7 @@ final class SummaryInstructionView: NSStackView {
         orientation = .vertical
         alignment = .leading
         spacing = 4
-        addArrangedSubview(label)
+        if showsLabel { addArrangedSubview(label) }
         addArrangedSubview(field)
         NSLayoutConstraint.activate([
             field.widthAnchor.constraint(equalTo: widthAnchor),

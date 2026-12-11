@@ -557,6 +557,9 @@ public sealed class VerbemoRuntime : IAsyncDisposable
 
     public Task RetranscribeAsync(string directory, string? engine) => processing.RetranscribeAsync(directory, engine);
 
+    public Task ApplyFragmentAsync(string directory, RecordingRange range, FragmentPlan plan, string? summaryInstruction) =>
+        processing.ApplyFragmentAsync(directory, range, plan, summaryInstruction);
+
     public Task RetranscribeRangeAsync(string directory, string? engine, RecordingRange range, string? summaryInstruction = null) =>
         processing.RetranscribeRangeAsync(directory, engine, range, summaryInstruction: summaryInstruction);
 

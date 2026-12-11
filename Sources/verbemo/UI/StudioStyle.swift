@@ -140,12 +140,17 @@ final class StudioSearchField: NSSearchField {
 
 @MainActor
 final class StudioTextField: NSTextField {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    override convenience init(frame frameRect: NSRect) {
+        self.init(frame: frameRect, height: StudioStyle.inputHeight, themedEditing: false)
+    }
+
+    init(frame: NSRect = .zero, height: CGFloat?, themedEditing: Bool = true) {
+        super.init(frame: frame)
         backgroundColor = StudioStyle.paper
         textColor = StudioStyle.ink
         font = .systemFont(ofSize: 13)
-        heightAnchor.constraint(equalToConstant: StudioStyle.inputHeight).isActive = true
+        if let height { heightAnchor.constraint(equalToConstant: height).isActive = true }
+        if themedEditing { (cell as? Cell)?.useThemedEditor() }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override class var cellClass: AnyClass? {
@@ -153,6 +158,32 @@ final class StudioTextField: NSTextField {
         set {}
     }
     private final class Cell: NSTextFieldCell {
+        private var themedEditor: NSTextView?
+
+        // The window normally shares one editor between controls. Keep the
+        // Studio selection and insertion colors local to this field.
+        func useThemedEditor() {
+            let editor = NSTextView(frame: .zero)
+            editor.isFieldEditor = true
+            editor.isRichText = false
+            themedEditor = editor
+        }
+
+        override func fieldEditor(for controlView: NSView) -> NSTextView? {
+            themedEditor ?? super.fieldEditor(for: controlView)
+        }
+
+        override func setUpFieldEditorAttributes(_ textObj: NSText) -> NSText {
+            let result = super.setUpFieldEditorAttributes(textObj)
+            if let editor = themedEditor, result === editor {
+                editor.backgroundColor = StudioStyle.paper
+                editor.textColor = StudioStyle.ink
+                editor.insertionPointColor = StudioStyle.accent
+                editor.selectedTextAttributes = [.backgroundColor: StudioStyle.selection, .foregroundColor: StudioStyle.ink]
+            }
+            return result
+        }
+
         override func draw(withFrame frame: NSRect, in controlView: NSView) {
             StudioStyle.drawInputBezel(in: frame)
             super.drawInterior(withFrame: frame, in: controlView)

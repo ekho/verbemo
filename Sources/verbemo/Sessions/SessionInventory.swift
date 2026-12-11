@@ -154,7 +154,8 @@ enum SessionInventory {
         let names = SpeakerNames.read(from: dir)
 
         let transcriptStep: Step
-        if TranscriptVersions.isRequested(dir) {
+        let fragment = meta[RecordingFragments.pendingKey] == nil ? nil : try? RecordingFragments.pending(in: dir)
+        if TranscriptVersions.isRequested(dir) || fragment.map({ !RecordingFragments.isPublished($0, metadata: meta) }) == true {
             transcriptStep = TranscriptVersions.requestState(dir)
         } else if transcript != nil {
             transcriptStep = .done
