@@ -468,7 +468,7 @@ struct SettingsSchemaTests {
                     let value = entry.defaultValue as? String
                     #expect(value != nil && options.contains(value!),
                             "\(entry.path) default isn't one of its options")
-                case .text, .multilineText, .list:
+                case .text, .multilineText, .list, .eventActions:
                     #expect(entry.defaultValue is String,
                             "\(entry.path) default should be shown as text")
                 }
@@ -537,6 +537,7 @@ struct SettingsControllerTests {
                 let popup = try #require(control as? NSPopUpButton)
                 let values = popup.itemArray.map { $0.representedObject as? String ?? $0.title }
                 #expect(values == options, "\(entry.path) is missing options")
+            case .eventActions: #expect(control is EventActionsControl)
             case .number, .text, .multilineText, .list:
                 #expect(control is NSTextField, "\(entry.path) should be a text field")
             }

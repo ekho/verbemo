@@ -180,7 +180,7 @@ struct MeetingProcessingCancellationTests {
         let recordings = try TestRecordings(); defer { recordings.remove() }
         let dir = try recordings.session("failure")
         let operations = ProcessingOperations(), engine = FailedEngine()
-        let coordinator = TranscriptionCoordinator(engine: engine, operations: operations, onStop: { nil })
+        let coordinator = TranscriptionCoordinator(engine: engine, operations: operations)
         await coordinator.enqueue(dir)
         await engine.entered.pass()
         let snapshot = try #require(operations.snapshot().first { $0.session == dir.resolvingSymlinksInPath() })

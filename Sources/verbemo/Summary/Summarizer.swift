@@ -100,6 +100,7 @@ enum Summarizer {
                     .model: .text(AnalyticsCatalogue.summaryModel(
                         backend: backend.name, model: backend.model)),
                 ])
+                EventAction.notify("summary.ready", in: meeting ?? dir)
                 return backend.name
             } catch {
                 if error is CancellationError || Task.isCancelled { return nil }

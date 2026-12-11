@@ -11,7 +11,7 @@ enum SettingsPage {
         case "summary", "speaker_names": return .summary
         case "recordings_dir", "keep_audio", "cleanup": return .storage
         case "calendar", "calendar_ids": return .calendar
-        case "auto_record", "system_audio", "mic_voice_processing", "offline_echo_cancellation", "on_stop": return .recording
+        case "auto_record", "system_audio", "mic_voice_processing", "offline_echo_cancellation", "event_actions": return .recording
         default: return .general
         }
     }

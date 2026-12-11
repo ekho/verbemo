@@ -221,7 +221,7 @@ struct MediaImportTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let engine = SourceEngine(input: .perTrack)
 
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
 
         #expect(await engine.heardChannels == [1])
         let transcript = try #require(PostProcessor.readTranscript(dir))
@@ -236,7 +236,7 @@ struct MediaImportTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let engine = SourceEngine(input: .mixed)
 
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
 
         #expect(await engine.heardNames == ["source.m4a"])
         let transcript = try #require(PostProcessor.readTranscript(dir))
@@ -249,7 +249,7 @@ struct MediaImportTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let engine = SourceEngine(input: .multichannel)
 
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
 
         #expect(await engine.heardChannels == [1])
         let transcript = try #require(PostProcessor.readTranscript(dir))
@@ -273,7 +273,7 @@ struct MediaImportTests {
         let dir = try Self.importedSession("recording-only")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        try await TranscriptionCoordinator(onStop: { nil }).archiveRecordingOnly(dir)
+        try await TranscriptionCoordinator().archiveRecordingOnly(dir)
 
         #expect(try AVAudioFile(
             forReading: dir.appendingPathComponent("source.m4a")).length > 0)

@@ -93,6 +93,8 @@ extension Config {
                string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
             let expected: String?
             switch entries[key.rawValue]?.kind {
+            case .eventActions?:
+                expected = EventAction.decode(found) == nil ? localised("a list of actions", "список действий") : nil
             case .toggle?:
                 let isBoolean = (found as? NSNumber).map {
                     CFGetTypeID($0) == CFBooleanGetTypeID()

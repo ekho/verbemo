@@ -27,7 +27,7 @@ struct EchoFallbackTests {
         let dir = try recordings.session("2026-09-28-a")
         let engine = FakeEngine("parakeet")
         try await TranscriptionCoordinator(
-            engine: engine, onStop: { nil }, echoCanceller: factory
+            engine: engine, echoCanceller: factory
         ).transcribeNow(dir)
         return (dir, engine)
     }

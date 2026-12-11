@@ -75,7 +75,7 @@ struct RecordingMergeTests {
         #expect(abs(try await item.asset.load(.duration).seconds - 2) < 0.05)
         try Home.current.writeConfig(["offline_echo_cancellation": false, "transcription": ["local_diarization": false],
             "summary": ["enabled": false], "speaker_names": ["enabled": false]])
-        try await TranscriptionCoordinator(engine: FakeEngine("whisper"), onStop: { nil }).transcribeNow(result)
+        try await TranscriptionCoordinator(engine: FakeEngine("whisper")).transcribeNow(result)
         let transcript = try #require(PostProcessor.readTranscript(result))
         #expect(transcript.segments.count == 3)
         #expect(TranscriptVersions.read(result).count == 1)

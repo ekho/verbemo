@@ -187,7 +187,7 @@ enum RecordingFragments {
         names.speakers = names.speakers.filter { labels.contains($0.key) }
         try TranscriptVersions.commit(clipped, to: dir,
             sidecars: [DiarizationArtifacts.asrFile: nil, DiarizationArtifacts.timelineFile: nil],
-            metadata: [DiarizationState.key: nil, StopHook.key: StopHook.owed,
+            metadata: [DiarizationState.key: nil,
                        "transcription_input": "transcript_segments", "echo_filter": nil],
             sourceNames: names, summary: segments.isEmpty
                 ? localised("There is no speech in the selected fragment.", "В выбранном фрагменте нет речи.") : nil)

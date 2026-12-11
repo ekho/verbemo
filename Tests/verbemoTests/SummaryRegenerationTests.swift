@@ -22,6 +22,32 @@ struct SummaryRegenerationTests {
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(SpeakerNames.file).path))
         #expect(!SessionClaim.isHeld(dir))
     }
+    @Test func regeneratedSummaryReachesConfiguredAction() async throws {
+        let dir = try SessionFixture.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("export summary.sh")
+        let receipt = dir.appendingPathComponent("receipt")
+        try Data(#"""
+        #!/bin/sh
+        [ "$#" -eq 2 ] || exit 1
+        { echo "$1"; cat "$2/summary.md"; } > "$2/result.tmp"
+        mv "$2/result.tmp" "$2/receipt"
+        """#.utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        try await run(FakeModel("claude-cli", answer: "saved text")) {
+            let action: [String: Any] = ["name": "Export", "script": script.path,
+                                         "events": ["summary.ready"], "enabled": true]
+            var config = Config.raw()
+            config["event_actions"] = [action]
+            try Home.current.writeConfig(config)
+            try await PostProcessor.regenerateSummary(dir)
+            for _ in 0..<100 where !FileManager.default.fileExists(atPath: receipt.path) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(try String(contentsOf: receipt, encoding: .utf8) == "summary.ready\nsaved text\n")
+        }
+    }
+
     @Test func pendingRequestAndBusySessionNeverCallModel() async throws {
         let dir = try SessionFixture.make()
         defer { try? FileManager.default.removeItem(at: dir) }

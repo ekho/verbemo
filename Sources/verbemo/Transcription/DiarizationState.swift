@@ -76,7 +76,7 @@ struct DiarizationState: Codable, Equatable {
         isPendingFirstAttempt || (status == .running && attempts == 1)
     }
 
-    var blocksStopHook: Bool {
+    var awaitsFirstSpeakerPass: Bool {
         // The claim covers live attempts. The saved state protects a first
         // attempt that the automatic queue can start or resume.
         isFirstAttemptUnfinished && Config.transcriptionEnabled()

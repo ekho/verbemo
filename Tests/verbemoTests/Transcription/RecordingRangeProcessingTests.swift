@@ -60,7 +60,7 @@ struct RecordingRangeProcessingTests {
                     .init(start: 0.875, end: 1.125, text: "last"),
                     .init(start: 1, end: 1.25, text: "past the end")]
         })
-        try await TranscriptionCoordinator(engine: excerpt, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: excerpt).transcribeNow(dir)
         let clipped = try #require(PostProcessor.readTranscript(dir))
         #expect(clipped.segments.map(\.start_ms) == [1_125, 1_875])
         #expect(clipped.segments.map(\.end_ms) == [1_750, 2_000])
@@ -75,7 +75,7 @@ struct RecordingRangeProcessingTests {
             #expect(abs(try Self.frequency(in: file, at: 0.1) - 220) < 25)
             return [.init(start: 0.125, end: 0.75, text: "whole")]
         })
-        try await TranscriptionCoordinator(engine: entire, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: entire).transcribeNow(dir)
         #expect(PostProcessor.readTranscript(dir)?.segments.map(\.start_ms) == [125])
         let archive = try #require(TranscriptVersions.read(dir).first { !$0.isCurrent && !$0.isRequest })
         #expect(try TranscriptVersions.appliedRange(in: archive.dir) == range)
@@ -97,7 +97,7 @@ struct RecordingRangeProcessingTests {
             let ms = Int((duration * 1000).rounded())
             return [.init(start: 0, end: 0.125, text: String(ms))]
         })
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         let transcript = try #require(PostProcessor.readTranscript(dir))
         #expect(transcript.segments.map(\.start_ms) == [1_200, 1_500])
         #expect(transcript.segments.map(\.end_ms) == [1_325, 1_625])
@@ -107,7 +107,7 @@ struct RecordingRangeProcessingTests {
         try #require(PostProcessor.markForRetranscription(dir, request: .init(
             engine: "assemblyai", diarization: nil, range: RecordingRange(startMs: 500, endMs: 1_000))))
         let firstOnly = FakeEngine("assemblyai", input: .multichannel)
-        try await TranscriptionCoordinator(engine: firstOnly, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: firstOnly).transcribeNow(dir)
         #expect(firstOnly.counts.heard.count == 1)
         #expect(PostProcessor.readTranscript(dir)?.segments.map(\.start_ms) == [500])
     }
@@ -128,7 +128,7 @@ struct RecordingRangeProcessingTests {
             return [.init(start: 0.125, end: 0.25, text: "near", speaker: "1A"),
                     .init(start: 0.375, end: 0.5, text: "far", speaker: "2A")]
         })
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         #expect(engine.counts.heard.count == 1)
         let transcript = try #require(PostProcessor.readTranscript(dir))
         #expect(transcript.segments.map(\.speaker) == ["me", "them"])
@@ -159,9 +159,9 @@ struct RecordingRangeProcessingTests {
             [.init(start: 0.25, end: 0.75, text: "word",
                    words: [.init(start: 0.25, end: 0.75, text: "word")])]
         })
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         let runtime = RangeDiarizer()
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil },
+        try await TranscriptionCoordinator(engine: engine,
             diarizerFactory: { _ in runtime }, modelFingerprint: { _ in "fixture" }).diarizeNow(dir)
         let durations = await runtime.durations
         #expect(durations.count == 1)

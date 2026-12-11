@@ -205,7 +205,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
                     && $0.path != Config.Key.calendarIDs.path
                     && !SetupForm.settingsCoveredPaths.contains($0.path.joined(separator: "."))
             }
-            let common: Set<String> = ["interface_theme", "interface_language", "window", "calendar", "system_audio", "transcription.language", "transcription.model", "summary.language", "summary.template", "user_name", "user_email", "speaker_names.enabled"]
+            let common: Set<String> = ["event_actions", "interface_theme", "interface_language", "window", "calendar", "system_audio", "transcription.language", "transcription.model", "summary.language", "summary.template", "user_name", "user_email", "speaker_names.enabled"]
             let rare = NSStackView()
             rare.orientation = .vertical
             rare.alignment = .leading
@@ -702,6 +702,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
             return editor
         }
         switch entry.kind {
+        case .eventActions: return EventActionsControl()
         case .toggle:
             let toggle = NSSwitch()
             toggle.target = self
@@ -772,6 +773,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
             if (row.control as? NSTextField)?.currentEditor() != nil { continue }
             let stored = value(at: row.entry.path, in: config)
             switch row.entry.kind {
+            case .eventActions: (row.control as? EventActionsControl)?.refresh()
             case .toggle:
                 let on = stored as? Bool ?? row.entry.defaultValue as? Bool ?? false
                 (row.control as? NSSwitch)?.state = on ? .on : .off
@@ -864,6 +866,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
         let entry = row.entry
         let input: SettingsSchema.Input
         switch entry.kind {
+        case .eventActions: return
         case .toggle:
             input = .flag((row.control as? NSSwitch)?.state == .on)
         case .choice:

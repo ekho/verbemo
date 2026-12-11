@@ -140,7 +140,7 @@ struct NemotronEngineTests {
         } else { dir = try recordings.session("recorded", seconds: 2) }
         let runtime = FixtureNemotronRuntime()
         let engine = NemotronEngine(store: store, runtime: runtime, language: nil)
-        let coordinator = TranscriptionCoordinator(engine: engine, onStop: { nil },
+        let coordinator = TranscriptionCoordinator(engine: engine,
             diarizerFactory: { _ in FixtureNemotronDiarizer() }, modelFingerprint: { _ in "test-diarizer" })
         try await coordinator.transcribeNow(dir)
         let transcript = try #require(PostProcessor.readTranscript(dir))

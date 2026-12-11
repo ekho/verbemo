@@ -17,6 +17,7 @@ enum SettingsSchema {
         case choice([String])
         case number(unit: String)
         case text
+        case eventActions
         /// A wrapping, vertically roomy text field for prompts and templates.
         case multilineText
         /// A comma-separated list, stored as an array of strings.
@@ -370,8 +371,8 @@ enum SettingsSchema {
             Entry(["transcription", "enabled"],
                   localised("Transcribe recordings", "Расшифровывать записи"),
                   localised(
-                      "Off means record only; the on_stop hook still fires.",
-                      "Выключено — только запись; хук on_stop всё равно срабатывает."),
+                      "Off means record only.",
+                      "Выключено — только запись."),
                   .toggle, default: true, askedInSetup: true),
         ] + localModelEntries + [
             Entry(["transcript_echo_filter"],
@@ -591,13 +592,9 @@ enum SettingsSchema {
                       "The Dock icon opens it either way.",
                       "Значок в доке открывает его в любом случае."),
                   .toggle, default: true, needsRestart: true),
-            Entry(["on_stop"],
-                  localised("Run after each session", "Запускать после каждой встречи"),
-                  localised(
-                      "A shell command, given the session folder as its argument, after the transcript and summary are written.",
-                      "Команда оболочки; получает папку встречи аргументом после того, как записаны "
-                          + "расшифровка и сводка."),
-                  .text, describedAs: localised("nothing", "ничего")),
+            Entry(["event_actions"], localised("Event actions", "Действия по событиям"),
+                  localised("Run scripts after a meeting event.", "Запускайте скрипты при событиях встречи."),
+                  .eventActions, describedAs: localised("none", "нет")),
         ]),
     ] }
 

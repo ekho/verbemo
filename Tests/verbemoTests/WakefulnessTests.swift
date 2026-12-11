@@ -43,7 +43,7 @@ struct DrainWakefulnessTests {
             return try FakeEngine.speech(audio, call)
         })
         let coordinator = TranscriptionCoordinator(
-            engine: engine, onStop: { nil }, keepAwake: { _ in Wakefulness.holdAwake(queueReason) })
+            engine: engine, keepAwake: { _ in Wakefulness.holdAwake(queueReason) })
         await coordinator.enqueue(dir)
         await coordinator.waitUntilIdle()
         #expect(!engine.counts.heard.isEmpty)
@@ -62,7 +62,7 @@ struct DrainWakefulnessTests {
             return try FakeEngine.speech(audio, call)
         })
         let coordinator = TranscriptionCoordinator(
-            engine: engine, onStop: { nil }, keepAwake: holds.begin)
+            engine: engine, keepAwake: holds.begin)
 
         await coordinator.enqueue(dir)
         await coordinator.waitUntilIdle()
@@ -92,7 +92,7 @@ struct DrainWakefulnessTests {
         let engine = ReleasingEngine { #expect(holds.held == 1) }
         defer { engine.finishRelease.open() }
         let coordinator = TranscriptionCoordinator(
-            engine: engine, onStop: { nil }, keepAwake: holds.begin)
+            engine: engine, keepAwake: holds.begin)
 
         await coordinator.enqueue(first)
         await engine.releasing.pass()
@@ -122,7 +122,7 @@ struct DrainWakefulnessTests {
         let engine = ReleasingEngine {}
         defer { engine.finishRelease.open() }
         let coordinator = TranscriptionCoordinator(
-            engine: engine, onStop: { nil }, keepAwake: holds.begin)
+            engine: engine, keepAwake: holds.begin)
         let direct = Task { try await coordinator.transcribeNow(first) }
         await engine.releasing.pass()
         #expect(holds.begun == 0)
@@ -146,7 +146,7 @@ struct DrainWakefulnessTests {
         let dir = try recordings.session("direct")
         let holds = HoldCounter()
         let coordinator = TranscriptionCoordinator(
-            engine: FakeEngine("parakeet"), onStop: { nil }, keepAwake: holds.begin)
+            engine: FakeEngine("parakeet"), keepAwake: holds.begin)
         try await coordinator.transcribeNow(dir)
         #expect(PostProcessor.readTranscript(dir) != nil)
         #expect(holds.begun == 0)
@@ -173,7 +173,7 @@ struct DrainWakefulnessTests {
         ])
         await Home.$scoped.withValue(home) {
             let coordinator = TranscriptionCoordinator(
-                engine: FakeEngine("parakeet"), onStop: { nil }, keepAwake: holds.begin)
+                engine: FakeEngine("parakeet"), keepAwake: holds.begin)
             await coordinator.enqueue(dir)
             await coordinator.waitUntilIdle()
         }
@@ -201,7 +201,7 @@ struct DiarizationWakefulnessTests {
                 words: [TranscriptWord(start: 0, end: 1, text: text)])]
         })
         let coordinator = TranscriptionCoordinator(
-            engine: engine, onStop: { nil }, diarizerFactory: { _ in runtime },
+            engine: engine, diarizerFactory: { _ in runtime },
             modelFingerprint: { _ in "fixture-model" }, keepAwake: holds.begin)
 
         await coordinator.enqueue(dir)

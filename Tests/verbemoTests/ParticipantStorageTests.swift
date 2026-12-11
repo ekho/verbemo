@@ -85,7 +85,7 @@ struct ParticipantStorageTests {
     func discardAndRecordingOnlyRespectTheirDifferentRetentionPolicies() async throws {
         let dir = try Self.session()
         defer { try? FileManager.default.removeItem(at: dir) }
-        try await TranscriptionCoordinator(onStop: { nil }).archiveRecordingOnly(dir)
+        try await TranscriptionCoordinator().archiveRecordingOnly(dir)
         #expect(try SessionMeta.read(from: dir).tracks.allSatisfy { $0.file.hasSuffix(".m4a") })
         #expect(MeetingPresentation.audioFiles(dir).count == 5)
         SessionState.update(dir, with: ["diarization": "unreadable pending stage"])

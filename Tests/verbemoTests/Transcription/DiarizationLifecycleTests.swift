@@ -94,8 +94,9 @@ struct DiarizationLifecycleTests {
         for file in transcript.json speakers.json summary.md; do
             if [ -f "$file" ]; then cp "$file" "hook-$file"; fi
         done
+        touch snapshot-complete
         """.utf8).write(to: script)
-        let command = "/bin/sh '\(script.path)'"
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         let model = FakeModel.working("codex-cli")
         let home = Home.withModels([model])
         defer { try? FileManager.default.removeItem(at: home.url) }
@@ -104,7 +105,7 @@ struct DiarizationLifecycleTests {
             "transcription": ["local_diarization": true],
             "speaker_names": ["enabled": true],
             "summary": ["enabled": true, "backend": "codex-cli"],
-            "on_stop": command,
+            "event_actions": [["name": "Snapshot", "script": script.path, "events": ["summary.ready"], "enabled": true]],
         ])
         let engine = Self.wordEngine()
         let runtime = FaultRuntime(failures: 0)
@@ -122,14 +123,15 @@ struct DiarizationLifecycleTests {
                                              status: savedStatus)
                 if savedStatus == .running { state.beginInference(fingerprint: "interrupted") }
                 try state.write(to: dir)
-                StopHook.owe(dir)
                 await PostProcessor.sweep(root: recordings.root)
-                #expect(SessionState.value(dir, StopHook.key) as? String == StopHook.owed)
                 #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("hook.log").path))
             }
 
             try await coordinator.transcribeNow(dir)
             #expect(DiarizationState.read(dir)?.status == .completed)
+            for _ in 0..<200 where !FileManager.default.fileExists(atPath: dir.appendingPathComponent("snapshot-complete").path) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
             for file in ["transcript.json", "speakers.json", "summary.md"] {
                 let current = try Data(contentsOf: dir.appendingPathComponent(file))
                 let snapshot = try? Data(contentsOf: dir.appendingPathComponent("hook-" + file))
@@ -140,8 +142,8 @@ struct DiarizationLifecycleTests {
         }
     }
 
-    @Test("Turning off diarization releases the hook for a saved provisional transcript")
-    func disablingDiarizationReleasesHook() async throws {
+    @Test("Turning off diarization leaves provisional text available")
+    func disabledDiarizationPreservesProvisionalText() async throws {
         let recordings = try TestRecordings()
         defer { recordings.remove() }
         let dir = try recordings.session("disabled")
@@ -152,62 +154,34 @@ struct DiarizationLifecycleTests {
                        ]).write(to: dir)
         try DiarizationState(request: .init(engine: engine.name, threshold: 0.5),
                              status: .pending).write(to: dir)
-        StopHook.owe(dir)
         try Home.current.writeConfig(["transcription": ["local_diarization": false]])
         let runtime = FaultRuntime(failures: 0)
         let coordinator = TranscriptionCoordinator(
-            engine: engine, onStop: { "exec /bin/sh -c ': > hook.log' hook" },
+            engine: engine,
             diarizerFactory: { _ in runtime }, modelFingerprint: { _ in "test-model" })
 
         try await coordinator.transcribeNow(dir)
 
         #expect(await runtime.count() == 0)
         #expect(DiarizationState.read(dir)?.status == .pending)
-        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("hook.log").path))
     }
 
-    @Test("The sweep releases the hook when automatic transcription is disabled")
-    func disablingTranscriptionReleasesHook() async throws {
-        let recordings = try TestRecordings()
-        defer { recordings.remove() }
-        let dir = try recordings.session("transcription-disabled")
-        try Transcript(engine: "parakeet", model: "fixture",
-                       created_at: "2026-09-28T09:00:00Z", segments: [
-                           .init(speaker: "them", start_ms: 0, end_ms: 1000, text: "remote")
-                       ]).write(to: dir)
-        try DiarizationState(request: .init(engine: "parakeet", threshold: 0.5, explicit: true),
-                             status: .pending).write(to: dir)
-        StopHook.owe(dir)
-        try Home.current.writeConfig([
-            "transcription": ["enabled": false, "local_diarization": true],
-            "on_stop": "exec /bin/sh -c ': > hook.log' hook",
-        ])
-
-        await PostProcessor.sweep(root: recordings.root)
-
-        #expect(DiarizationState.read(dir)?.status == .pending)
-        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("hook.log").path))
-    }
-
-    @Test("A failed source validation releases the hook for an interrupted first speaker pass")
-    func invalidSavedSourceReleasesHook() async throws {
+    @Test("An interrupted first speaker pass records failed source validation")
+    func invalidSavedSourcePreservesProvisionalText() async throws {
         let recordings = try TestRecordings()
         defer { recordings.remove() }
         let dir = try recordings.session("invalid-saved-source")
         let engine = Self.wordEngine()
         let runtime = FaultRuntime(failures: 1)
         let coordinator = TranscriptionCoordinator(
-            engine: engine, onStop: { "exec /bin/sh -c ': > hook.log' hook" },
+            engine: engine,
             diarizerFactory: { _ in runtime }, modelFingerprint: { _ in "test-model" })
 
         // Use the ordinary ASR path to generate provisional text and its cache,
         // then recreate the on-disk state from before inference started.
         try await coordinator.transcribeNow(dir)
         let state = try #require(DiarizationState.read(dir))
-        let hookLog = dir.appendingPathComponent("hook.log")
-        try FileManager.default.removeItem(at: hookLog)
         try DiarizationState(request: state.request, status: .pending).write(to: dir)
-        StopHook.owe(dir)
         try TestAudio.writeTone(to: dir.appendingPathComponent("mic.caf"), seconds: 1, frequency: 330)
         let provisional = try Data(contentsOf: dir.appendingPathComponent("transcript.json"))
 
@@ -215,7 +189,6 @@ struct DiarizationLifecycleTests {
 
         #expect(await runtime.count() == 1)
         #expect(DiarizationState.read(dir)?.status == .partial)
-        #expect(FileManager.default.fileExists(atPath: hookLog.path))
         #expect(try Data(contentsOf: dir.appendingPathComponent("transcript.json")) == provisional)
     }
 
@@ -224,19 +197,13 @@ struct DiarizationLifecycleTests {
         let recordings = try TestRecordings()
         defer { recordings.remove() }
         let dir = try recordings.session("retry")
-        let hookLog = recordings.root.appendingPathComponent("hook.log")
-        let hookScript = recordings.root.appendingPathComponent("hook.sh")
-        try Data("#!/bin/sh\nprintf 'once\\n' >> '\(hookLog.path)'\n".utf8)
-            .write(to: hookScript)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755],
-            ofItemAtPath: hookScript.path)
         let modelRemoved = OSAllocatedUnfairLock(initialState: false)
         let engine = Self.wordEngine(prepareError: {
             modelRemoved.withLock { $0 ? CocoaError(.fileReadNoSuchFile) : nil }
         })
         let runtime = FaultRuntime(failures: 1)
         let coordinator = TranscriptionCoordinator(
-            engine: engine, onStop: { hookScript.path },
+            engine: engine,
             diarizerFactory: { _ in runtime },
             modelFingerprint: { _ in "test-model" })
 
@@ -250,11 +217,6 @@ struct DiarizationLifecycleTests {
         let recognized = engine.counts.heard.count
         let preparations = engine.counts.prepared
         modelRemoved.withLock { $0 = true }
-        for _ in 0..<100 {
-            if FileManager.default.fileExists(atPath: hookLog.path) { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect((try? String(contentsOf: hookLog, encoding: .utf8)) == "once\n")
 
         try await coordinator.diarizeNow(dir)
         #expect(DiarizationState.read(dir)?.status == .completed)
@@ -267,7 +229,6 @@ struct DiarizationLifecycleTests {
         try await coordinator.diarizeNow(dir)
         #expect(await runtime.count() == 2)
         #expect(TranscriptVersions.read(dir).count == 2)
-        #expect((try? String(contentsOf: hookLog, encoding: .utf8)) == "once\n")
     }
 
     @Test("An inference failure does not prevent the next queued session")
@@ -295,16 +256,11 @@ struct DiarizationLifecycleTests {
         let dir = try recordings.session("missing-runtime")
         let coordinator = TranscriptionCoordinator(
             engine: Self.wordEngine(),
-            onStop: { "exec /bin/sh -c 'cp meta.json hook-meta.json' hook" },
             diarizerFactory: { _ in UnavailableRuntime() },
             modelFingerprint: { _ in "test-model" })
 
         try await coordinator.transcribeNow(dir)
 
-        let snapshot = try Data(contentsOf: dir.appendingPathComponent("hook-meta.json"))
-        let meta = try #require(JSONSerialization.jsonObject(with: snapshot) as? [String: Any])
-        let hookDiarization = try #require(meta[DiarizationState.key] as? [String: Any])
-        #expect(hookDiarization["status"] as? String == "deferred")
         #expect(DiarizationState.read(dir)?.status == .deferred)
         #expect(DiarizationState.read(dir)?.attempts == 0)
         #expect(PostProcessor.readTranscript(dir)?.segments.contains { $0.speaker == "them" } == true)

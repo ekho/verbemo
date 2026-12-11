@@ -155,6 +155,7 @@ import Foundation
                     : (Config.value(key, in: json) as? Double).map(MCPJSON.number) ?? .null
             case .choice, .text, .multilineText:
                 values[path] = entry.hasValueDefault ? .string(Config.string(key, in: json)) : .optional(Config.text(key, in: json))
+            case .eventActions: continue
             case .list: values[path] = Config.list(key, in: json).map { .array($0.map(MCPJSON.string)) } ?? .null
             }
         }

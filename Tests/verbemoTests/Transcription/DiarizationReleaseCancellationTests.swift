@@ -33,7 +33,7 @@ struct DiarizationReleaseCancellationTests {
                 words: [TranscriptWord(start: 0, end: 1, text: "synthetic speech")])]
         })
         let coordinator = TranscriptionCoordinator(
-            engine: engine, operations: operations, onStop: { nil },
+            engine: engine, operations: operations,
             diarizerFactory: { _ in runtime }, modelFingerprint: { _ in "test-model" })
         let work = Task { try await coordinator.transcribeNow(dir) }
         await runtime.releasing.pass()

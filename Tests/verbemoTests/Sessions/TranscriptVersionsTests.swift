@@ -84,7 +84,7 @@ struct TranscriptVersionsTests {
         MeetingLibraryController.markForRetranscription(dir, engine: "whisper")
         let broken = FakeEngine("whisper", answer: { _, _ in throw URLError(.notConnectedToInternet) })
         await #expect(throws: (any Error).self) {
-            try await TranscriptionCoordinator(engine: broken, onStop: { nil }).transcribeNow(dir)
+            try await TranscriptionCoordinator(engine: broken).transcribeNow(dir)
         }
         #expect(PostProcessor.readTranscript(dir)?.segments.first?.text == "First answer.")
         #expect(PostProcessor.hasCurrentSummary(dir))
@@ -101,7 +101,7 @@ struct TranscriptVersionsTests {
             let engine = FakeEngine("whisper", input: .mixed, answer: { _, _ in
                 [.init(start: 0, end: 1, text: "Answer \(number).", speaker: "B")]
             })
-            try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+            try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
             try Data("Summary \(number).".utf8).write(to: dir.appendingPathComponent("summary.md"))
             SessionState.update(dir, with: [SessionState.Key.summaryStale: nil])
         }
@@ -128,7 +128,7 @@ struct TranscriptVersionsTests {
             let engine = FakeEngine("whisper", input: .mixed, answer: { _, _ in
                 [.init(start: 0, end: 1, text: "Same words.")]
             })
-            try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+            try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         }
         #expect(TranscriptVersions.read(dir).filter { !$0.isRequest }.count == 4)
         let app = ApplicationWindow()

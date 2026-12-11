@@ -31,7 +31,7 @@ struct EmptyTrackTests {
         try Self.emptyTrack(dir.appendingPathComponent("system.caf"))
         let engine = Self.strictLocalEngine()
 
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
 
         let transcript = try #require(PostProcessor.readTranscript(dir))
         #expect(transcript.segments.map(\.speaker) == ["me"])
@@ -46,7 +46,7 @@ struct EmptyTrackTests {
         let dir = try recordings.session("2026-09-28-a")
         try Data().write(to: dir.appendingPathComponent("mic.caf"))
 
-        try await TranscriptionCoordinator(engine: Self.strictLocalEngine(), onStop: { nil })
+        try await TranscriptionCoordinator(engine: Self.strictLocalEngine())
             .transcribeNow(dir)
 
         #expect(PostProcessor.readTranscript(dir)?.segments.map(\.speaker) == ["them"])
@@ -63,7 +63,7 @@ struct EmptyTrackTests {
         try FileManager.default.removeItem(at: dir.appendingPathComponent("mic.caf"))
         let engine = Self.strictLocalEngine()
 
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
 
         #expect(PostProcessor.readTranscript(dir)?.segments.map(\.speaker) == ["them"])
         #expect(engine.counts.heard.map(\.lastPathComponent) == ["system.caf"])
@@ -80,7 +80,7 @@ struct EmptyTrackTests {
         let engine = Self.strictLocalEngine()
 
         await #expect(throws: CocoaError.self) {
-            try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+            try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
         }
         #expect(engine.counts.heard.isEmpty)
     }

@@ -81,13 +81,12 @@ only values that differ from the defaults. A compact example:
     "backend": "auto",
     "language": "ru"
   },
-  "on_stop": "my-hook"
+  "event_actions": []
 }
 ```
 
 - `recordings_dir` selects the session folder; `keep_audio` retains the compact
-  stereo archive after a successful transcript; `on_stop` is a shell command
-  run after processing. The legacy `analytics` field is ignored; product statistics are disabled.
+  stereo archive after a successful transcript. The legacy `analytics` field is ignored; product statistics are disabled.
 - `mcp.enabled` defaults to `false`; explicit local enable creates a protected
   token. Synced configuration alone never creates one. `mcp.port` defaults to
   `52763` and accepts integers from `1024` to `65535`. The server binds only
@@ -95,12 +94,7 @@ only values that differ from the defaults. A compact example:
   and unreadable configuration revoke access and active transfers. The
   `verbemo mcp [--output-dir <private-client-directory>]` stdio bridge reads
   these settings; it does not start the app. See [MCP connections](mcp.md).
-- On macOS, `on_stop` gets the session folder as its only argument and runs
-  once per transcript. It waits for diarization that starts immediately and for
-  the current naming and summary pass. If processing is disabled, fails, or is
-  deferred, the hook receives the files available at that point. Later retries
-  do not call it again. With transcription off it runs once the recording is
-  archived. A recording that could not be transcribed does not run it.
+- On macOS, `event_actions` contains named scripts. A script subscribed to `summary.ready` receives the event code and meeting folder as two arguments after the new summary is saved. The old `on_stop` command is ignored.
 - `transcription.*` covers `enabled`, `engine`, `cloud`, `local_engine`, `model`, and `language`.
   `local_engine` is `parakeet` by default, `whisper`, or `gigaam`; Whisper
   downloads about 550 MB once. GigaAM v3 downloads about 260 MB and runs

@@ -41,7 +41,7 @@ struct TranscriptionOnceTests {
         defer { try? FileManager.default.removeItem(at: link) }
         let dir = link.appendingPathComponent("2026-09-28 10-00", isDirectory: true)
         let engine = FakeEngine("parakeet")
-        let coordinator = TranscriptionCoordinator(engine: engine, onStop: { nil })
+        let coordinator = TranscriptionCoordinator(engine: engine)
         let done = Gate()
         await coordinator.setStatusHandler { status in
             if case .transcribing = status { return }
@@ -69,7 +69,7 @@ struct TranscriptionOnceTests {
         try first.write(to: dir)
         let engine = FakeEngine("parakeet")
 
-        try await TranscriptionCoordinator(engine: engine, onStop: { nil }).transcribeNow(dir)
+        try await TranscriptionCoordinator(engine: engine).transcribeNow(dir)
 
         #expect(engine.counts.heard.isEmpty)
         #expect(PostProcessor.readTranscript(dir)?.model == "earlier")
