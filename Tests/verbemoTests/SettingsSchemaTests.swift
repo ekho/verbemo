@@ -509,7 +509,7 @@ struct SettingsSchemaTests {
 @Suite(.serialized)
 @MainActor
 struct SettingsControllerTests {
-    @Test("Recording settings list each saved action with its switch and delete button", .freshHome)
+    @Test("Event action settings list each saved action with its switch and delete button", .freshHome)
     func showsEventActions() throws {
         try Home.current.writeConfig(["event_actions": [
             ["name": "Export", "events": ["summary.ready"], "enabled": true, "script": "/opt/export"],
@@ -518,7 +518,7 @@ struct SettingsControllerTests {
         let application = ApplicationWindow()
         defer { _ = application.stopForTermination() }
         application.navigate(.recording)
-        let views = application.settings.content(for: .recording).allDescendants
+        let views = application.settings.content(for: .eventActions).allDescendants
         let toggles = views.compactMap { $0 as? NSSwitch }.filter { $0.identifier?.rawValue == "event-actions.toggle" }
         #expect(toggles.map(\.state) == [.on, .off])
         #expect(views.filter { $0.identifier?.rawValue == "event-actions.delete" }.count == 2)
