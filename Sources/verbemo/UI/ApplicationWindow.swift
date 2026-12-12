@@ -608,7 +608,7 @@ private final class WorkspaceSurface: JournalSurface {
 
 @MainActor
 private final class JournalSettingsNavigation: NSStackView {
-    private let destinations: [ApplicationNavigationState.Destination] = [.general, .recording, .ktalk, .transcription, .summary, .calendar, .storage, .mcp, .about]
+    private let destinations: [ApplicationNavigationState.Destination] = [.general, .recording, .eventActions, .ktalk, .transcription, .summary, .calendar, .storage, .mcp, .about]
     private var buttons: [NSButton] = []
     private var widths: [NSLayoutConstraint] = []
     var selectedButton: NSButton? { buttons.first { $0.state == .on } }

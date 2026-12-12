@@ -99,7 +99,7 @@ internal sealed class SetupForm
         if (settingsPages is not null) return settingsPages;
         var sections = View.Children.Cast<UIElement>().ToArray();
         View.Children.Clear();
-        settingsPages = new[] { ApplicationDestination.General, ApplicationDestination.Recording, ApplicationDestination.Transcription,
+        settingsPages = new[] { ApplicationDestination.General, ApplicationDestination.Recording, ApplicationDestination.EventActions, ApplicationDestination.Transcription,
             ApplicationDestination.Summary, ApplicationDestination.Mcp, ApplicationDestination.Storage }.ToDictionary(d => d, _ => new StackPanel { Margin = new Thickness(24,16,24,24) });
         settingsPages[ApplicationDestination.General].Children.Add(sections[1]);
         settingsPages[ApplicationDestination.General].Children.Add(sections[5]);

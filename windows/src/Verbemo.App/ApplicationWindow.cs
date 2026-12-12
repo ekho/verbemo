@@ -126,7 +126,7 @@ internal sealed class ApplicationWindow : Window
         toolbar.Children.Add(heading);
         DockPanel.SetDock(toolbar, Dock.Top);
         work.Children.Add(toolbar);
-        foreach (var destination in new[] { ApplicationDestination.General, ApplicationDestination.Recording,
+        foreach (var destination in new[] { ApplicationDestination.General, ApplicationDestination.Recording, ApplicationDestination.EventActions,
             ApplicationDestination.Transcription, ApplicationDestination.Summary, ApplicationDestination.Mcp, ApplicationDestination.Storage })
         {
             var button = NavigationButton(destination);
@@ -356,6 +356,7 @@ internal sealed class ApplicationWindow : Window
         ApplicationDestination.Processing => T("Processing", "В обработке"),
         ApplicationDestination.Attention => T("Needs attention", "Нужны действия"),
         ApplicationDestination.General => T("General", "Общие"),
+        ApplicationDestination.EventActions => T("Event actions", "Действия по событиям"),
         ApplicationDestination.Recording => T("Recording", "Запись"),
         ApplicationDestination.Transcription => T("Transcription", "Расшифровка"),
         ApplicationDestination.Summary => T("Summary and participants", "Сводка и участники"),
