@@ -44,18 +44,10 @@ internal sealed class SettingsContentView
             if(destination == ApplicationDestination.Storage) content.Children.Add(models.View);
             var entries = SettingsSchema.Sections.SelectMany(s => s.Entries)
                 .Where(e => Destination(e.Path) == destination && !PrimaryPaths.Contains(e.Path)).ToArray();
-            if (destination == ApplicationDestination.Recording)
-            {
-                var actions = new AdvancedSettings(runtime, entries.Where(e => e.Path is "event_actions" or "event_action_timeout_seconds"));
-                actions.View.Margin = new Thickness(0);
-                advanced.Add(actions);
-                content.Children.Add(actions.View);
-                entries = entries.Where(e => e.Path is not ("event_actions" or "event_action_timeout_seconds")).ToArray();
-            }
             var editor = new AdvancedSettings(runtime, entries);
             advanced.Add(editor);
             editor.View.Margin = new Thickness(0);
-            if (destination == ApplicationDestination.General) content.Children.Insert(0, editor.View);
+            if (destination is ApplicationDestination.General or ApplicationDestination.EventActions) content.Children.Insert(0, editor.View);
             else content.Children.Add(new Expander { Header = T("More options", "Дополнительные параметры"), Content = editor.View, Margin = new Thickness(0, 12, 0, 16) });
             var problems = Ui.Status("", Ui.Caution);
             problemLabels.Add(problems);
@@ -74,7 +66,8 @@ internal sealed class SettingsContentView
     {
         "mcp.enabled" or "mcp.port" => ApplicationDestination.Mcp,
         "recordings_dir" or "keep_audio" => ApplicationDestination.Storage,
-        "system_audio" or "event_actions" or "event_action_timeout_seconds" => ApplicationDestination.Recording,
+        "event_actions" or "event_action_timeout_seconds" => ApplicationDestination.EventActions,
+        "system_audio" => ApplicationDestination.Recording,
         _ when path.StartsWith("auto_record.", StringComparison.Ordinal) => ApplicationDestination.Recording,
         _ when path.StartsWith("transcription.", StringComparison.Ordinal) || path.StartsWith("live_transcription.", StringComparison.Ordinal)
             || path == "transcript_echo_filter" => ApplicationDestination.Transcription,

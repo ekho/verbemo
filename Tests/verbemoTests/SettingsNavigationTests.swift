@@ -169,17 +169,26 @@ struct SettingsNavigationTests {
         let app = ApplicationWindow()
         defer { app.hide() }
         app.show()
-        app.navigate(.general)
         app.panel.setContentSize(NSSize(width: 1340, height: 820))
         app.panel.contentView?.layoutSubtreeIfNeeded()
+        let settings = try #require(app.panel.contentView?.allDescendants.first {
+            $0.identifier?.rawValue == "journal.settings"
+        } as? NSButton)
+        #expect(settings.sendAction(settings.action, to: settings.target))
         let views = try #require(app.panel.contentView).allDescendants
         let categories = try #require(views.first { $0.identifier?.rawValue == "settings.categories" } as? NSStackView)
         let sidebar = try #require(views.first { $0 is SidebarView })
         #expect(categories.isDescendant(of: sidebar))
         let tabButtons = categories.arrangedSubviews.compactMap { $0 as? NSButton }
-        #expect(tabButtons.count == 9)
+        #expect(tabButtons.count == 10)
         #expect(tabButtons.allSatisfy { $0.image != nil && !$0.isBordered })
         #expect(tabButtons[0].state == .on)
+        let actions = try #require(tabButtons.first { $0.identifier?.rawValue == "settings.tab.eventActions" })
+        #expect(actions.sendAction(actions.action, to: actions.target))
+        #expect(app.navigation.destination == .eventActions)
+        let page = try #require(app.panel.contentView).allDescendants
+        #expect(page.contains { $0 is EventActionsControl && !$0.isHiddenOrHasHiddenAncestor })
+        #expect(page.contains { $0.identifier?.rawValue == "event_action_timeout_seconds" && !$0.isHiddenOrHasHiddenAncestor })
         let transcription = try #require(tabButtons.first { $0.identifier?.rawValue == "settings.tab.transcription" })
         _ = NSApplication.shared.sendAction(try #require(transcription.action), to: transcription.target, from: transcription)
         #expect(app.navigation.destination == .transcription)
