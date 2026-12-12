@@ -24,7 +24,6 @@ enum MeetingEvent: String, CaseIterable {
 final class EventActionsControl: NSControl {
     private let list = NSStackView()
     private var displayed: [EventAction]?
-    private var displayedExample: String?
     private var sheet: NSWindow?
 
     override init(frame: NSRect) {
@@ -54,9 +53,7 @@ final class EventActionsControl: NSControl {
 
     func refresh() {
         let actions = EventAction.configured
-        let example = Self.example("/path/to/script.sh")
-        guard displayed != actions || displayedExample != example else { return }
-        displayedExample = example
+        guard displayed != actions else { return }
         displayed = actions
         for child in list.arrangedSubviews { child.removeFromSuperview() }
         let add = NSButton(title: localised("Add action", "Добавить действие"), target: self, action: #selector(openEditor(_:)))
@@ -90,19 +87,7 @@ final class EventActionsControl: NSControl {
             list.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
         }
-        let guide = NSTextField(wrappingLabelWithString: example)
-        guide.isSelectable = true
-        guide.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        let disclosure = NSButton(checkboxWithTitle: localised("What the script receives", "Что получает скрипт"),
-                                  target: self, action: #selector(toggleGuide(_:)))
-        disclosure.setButtonType(.pushOnPushOff)
-        list.addArrangedSubview(disclosure)
-        list.addArrangedSubview(guide)
-        guide.isHidden = true
-        guide.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
     }
-
-    @objc private func toggleGuide(_ sender: NSButton) { list.arrangedSubviews.last?.isHidden = sender.state != .on }
 
     private func persist(_ actions: [EventAction], replacing previous: [EventAction]) -> Bool {
         guard previous == EventAction.configured, EventAction.save(actions) else {
@@ -176,18 +161,19 @@ private struct ActionEditor: View {
             TextField(localised("Name", "Название"), text: $draft.name)
             TextField(localised("Script path", "Путь к скрипту"), text: $draft.script)
             Text(localised("Run on events", "Вызывать при событиях")).font(.headline)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 9) {
-                    ForEach(MeetingEvent.allCases, id: \.self) { event in
-                        Toggle(isOn: Binding(get: { draft.events.contains(event.rawValue) }, set: { selected in
-                            draft.events.removeAll { $0 == event.rawValue }
-                            if selected { draft.events.append(event.rawValue) }
-                        })) {
-                            Text(event.title) + Text("  " + event.rawValue).font(.system(.caption, design: .monospaced))
-                        }
+            VStack(alignment: .leading, spacing: 9) {
+                ForEach(MeetingEvent.allCases, id: \.self) { event in
+                    Toggle(isOn: Binding(get: { draft.events.contains(event.rawValue) }, set: { selected in
+                        draft.events.removeAll { $0 == event.rawValue }
+                        if selected { draft.events.append(event.rawValue) }
+                    })) {
+                        Text(event.title) + Text("  " + event.rawValue).font(.system(.caption, design: .monospaced))
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(maxHeight: 230)
+                }
+            }
+            .toggleStyle(.checkbox)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Text(localised("Example invocation", "Пример вызова")).font(.headline)
             Text(example(draft.script.isEmpty ? localised("<script path>", "<путь к скрипту>") : draft.script))
                 .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
