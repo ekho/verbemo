@@ -81,6 +81,7 @@ public sealed class EventActionEditorTests
             ApplicationWindowTests.Until(() =>
             {
                 try { Directory.Delete(root, true); return true; }
+                catch (DirectoryNotFoundException) { return true; }
                 catch (IOException) { return false; }
             });
         }
