@@ -1,5 +1,7 @@
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using System.Windows;
+using System.Windows.Controls;
 using Verbemo.App;
 using Verbemo.Core.Configuration;
 using Xunit;
@@ -27,6 +29,18 @@ public sealed class ApplicationWindowTests
             window.Navigation.VersionKey = "archived";
             window.Navigation.Query = "words";
             window.Navigation.Tab = 1;
+            window.Width = 900;
+            window.ShowInTaskbar = false;
+            window.Show();
+            var settingsButton = Descendants(window.Content).OfType<Button>()
+                .Single(b => b.Content is string title && title.StartsWith("⚙", StringComparison.Ordinal));
+            settingsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var menu = Descendants(window.Content).OfType<ComboBox>().Single(box =>
+                box.Items.OfType<ComboBoxItem>().Any(item => Equals(item.Tag, ApplicationDestination.EventActions)));
+            Assert.True(menu.IsVisible);
+            menu.SelectedItem = menu.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, ApplicationDestination.EventActions));
+            Assert.Equal(ApplicationDestination.EventActions, window.Navigation.Destination);
+            Assert.True(Descendants(window.Content).OfType<EventActionsEditor>().Single().IsVisible);
             var host = window.Content;
             foreach (var destination in Enum.GetValues<ApplicationDestination>()) window.ShowDestination(destination);
             Assert.Same(host, window.Content);
@@ -45,6 +59,14 @@ public sealed class ApplicationWindowTests
         }
         finally { runtime.DisposeAsync().AsTask().GetAwaiter().GetResult(); Directory.Delete(root, true); }
     });
+
+    private static IEnumerable<DependencyObject> Descendants(object? element)
+    {
+        if (element is not DependencyObject parent) yield break;
+        yield return parent;
+        foreach (var child in LogicalTreeHelper.GetChildren(parent))
+            foreach (var descendant in Descendants(child)) yield return descendant;
+    }
 
     internal static void Until(Func<bool> condition)
     {

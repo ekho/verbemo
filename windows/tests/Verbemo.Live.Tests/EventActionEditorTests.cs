@@ -24,21 +24,14 @@ public sealed class EventActionEditorTests
         var receipt = Path.Combine(root, "receipt.txt");
         var script = Path.Combine(root, "write receipt.cmd");
         File.WriteAllText(script, "@echo off\r\nif not exist \"%~2\\meta.json\" exit /b 9\r\n(echo %~1&echo %~2)> \"%~dp0receipt.tmp\"\r\nmove /y \"%~dp0receipt.tmp\" \"%~dp0receipt.txt\" > nul\r\n");
-        var status = new StatusWindow(runtime, embedded: true);
-        var host = new ApplicationWindow(runtime, status) { Width = 900, ShowInTaskbar = false };
+        var entry = SettingsSchema.Entries.Single(e => e.Path == "event_actions");
+        var advanced = new AdvancedSettings(runtime, [entry]);
+        var host = new Window { Content = advanced.View, Width = 480, Height = 520, ShowInTaskbar = false };
         Exception? error = null;
         try
         {
             host.Show();
-            var settingsButton = Descendants(host.Content).OfType<Button>()
-                .Single(b => b.Content is string title && title.StartsWith("⚙", StringComparison.Ordinal));
-            settingsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            var menu = Descendants(host.Content).OfType<ComboBox>().Single(box =>
-                box.Items.OfType<ComboBoxItem>().Any(item => Equals(item.Tag, ApplicationDestination.EventActions)));
-            Assert.True(menu.IsVisible);
-            menu.SelectedItem = menu.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, ApplicationDestination.EventActions));
-            Assert.Equal(ApplicationDestination.EventActions, host.Navigation.Destination);
-            var add = Descendants(host.Content).OfType<EventActionsEditor>().Single().Children.OfType<Button>().Single();
+            var add = Descendants(advanced.View).OfType<EventActionsEditor>().Single().Children.OfType<Button>().Single();
             host.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
             {
                 var dialog = host.OwnedWindows.Cast<Window>().Single();
@@ -72,18 +65,10 @@ public sealed class EventActionEditorTests
         }
         finally
         {
-            host.AllowClose();
             host.Close();
-            status.AllowClose();
-            status.Close();
+            advanced.Detach();
             runtime.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            // The journal can still be finishing a background metadata read after its window closes.
-            ApplicationWindowTests.Until(() =>
-            {
-                try { Directory.Delete(root, true); return true; }
-                catch (DirectoryNotFoundException) { return true; }
-                catch (IOException) { return false; }
-            });
+            Directory.Delete(root, true);
         }
     });
 
