@@ -40,7 +40,8 @@ public sealed class ApplicationWindowTests
             Assert.True(menu.IsVisible);
             menu.SelectedItem = menu.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, ApplicationDestination.EventActions));
             Assert.Equal(ApplicationDestination.EventActions, window.Navigation.Destination);
-            Assert.True(Descendants(window.Content).OfType<EventActionsEditor>().Single().IsVisible);
+            var actionsEditor = Descendants(window.Content).OfType<EventActionsEditor>().Single();
+            Until(() => actionsEditor.IsVisible);
             var host = window.Content;
             foreach (var destination in Enum.GetValues<ApplicationDestination>()) window.ShowDestination(destination);
             Assert.Same(host, window.Content);
