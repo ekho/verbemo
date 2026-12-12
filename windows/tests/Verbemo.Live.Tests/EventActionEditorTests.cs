@@ -77,7 +77,12 @@ public sealed class EventActionEditorTests
             status.AllowClose();
             status.Close();
             runtime.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            Directory.Delete(root, true);
+            // The journal can still be finishing a background metadata read after its window closes.
+            ApplicationWindowTests.Until(() =>
+            {
+                try { Directory.Delete(root, true); return true; }
+                catch (IOException) { return false; }
+            });
         }
     });
 
