@@ -168,6 +168,12 @@ private struct ActionEditor: View {
             }.pickerStyle(.segmented).disabled(!isNew)
             if let hook = Binding($draft.webhook) {
                 TextField("URL", text: hook.url)
+                HStack {
+                    Toggle(localised("Metadata", "Метаданные"), isOn: hook.metadata)
+                    Toggle(localised("Transcript", "Текст"), isOn: hook.transcript)
+                    Toggle(localised("Summary", "Сводка"), isOn: hook.summary)
+                    Toggle(localised("Speakers", "Говорящие"), isOn: hook.speakers)
+                }.toggleStyle(.checkbox)
                 Text(localised("Pending deliveries will use this URL.", "Ожидающие отправки уйдут на этот адрес.")).font(.caption)
             } else {
                 TextField(localised("Script path", "Путь к скрипту"), text: $draft.script)

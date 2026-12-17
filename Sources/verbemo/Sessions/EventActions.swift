@@ -24,8 +24,8 @@ struct EventAction: Codable, Equatable, Sendable {
         return Config.update(path: Config.Key.eventActions.path, value: value)
     }
 
-    static func notify(_ event: String, in directory: URL) {
-        _ = start(event, in: directory)
+    static func notify(_ event: String, in directory: URL, artifacts: URL? = nil) {
+        _ = start(event, in: directory, artifacts: artifacts)
     }
 
     struct Pending: Sendable {
@@ -41,7 +41,7 @@ struct EventAction: Codable, Equatable, Sendable {
         return number.intValue
     }
 
-    static func start(_ event: String, in directory: URL) -> Pending {
+    static func start(_ event: String, in directory: URL, artifacts: URL? = nil) -> Pending {
         let group = DispatchGroup()
         guard case .parsed(let config) = Config.file() else { return Pending(group: group, deadline: .now()) }
         let seconds = timeout(Config.value(.eventActionTimeout, in: config)) ?? 5
@@ -49,9 +49,13 @@ struct EventAction: Codable, Equatable, Sendable {
         let actions = decode(Config.value(.eventActions, in: config)) ?? []
         let logDirectory = event == "meeting.before_delete" ? Home.current.configDirectory : directory
         let logFile = event == "meeting.before_delete" ? "event-actions.log" : "transcribe.log"
+        let occurrence = UUID()
+        let occurred = Date()
         for action in actions where action.enabled && action.events.contains(event) {
             if let hook = action.webhook {
-                Task { _ = try? await hook.post(JSONEncoder().encode(["event": event])) }
+                if let body = try? hook.snapshot(event, occurrence, UUID(), occurred, directory, artifacts ?? directory) {
+                    Task { _ = try? await hook.post(body) }
+                }
                 continue
             }
             group.enter()

@@ -116,7 +116,18 @@ internal sealed class EventActionsEditor : StackPanel
         hookPanel.Children.Add(urlField);
         hookPanel.Children.Add(Ui.Detail(T("Pending deliveries will use this URL.", "Ожидающие отправки уйдут на этот адрес.")));
         var id = previous?.Webhook?.Id ?? Guid.NewGuid();
-        WebhookSettings? Hook() => type.SelectedIndex == 1 ? new(id, url.Text.Trim()) : null;
+        CheckBox Include(string title, bool selected)
+        {
+            var box = new CheckBox { Content = title, IsChecked = selected };
+            hookPanel.Children.Add(box);
+            return box;
+        }
+        var metadata = Include(T("Metadata","Метаданные"), previous?.Webhook?.Metadata ?? true);
+        var transcript = Include(T("Transcript","Расшифровка"), previous?.Webhook?.Transcript == true);
+        var summary = Include(T("Summary","Сводка"), previous?.Webhook?.Summary == true);
+        var speakers = Include(T("Speakers","Говорящие"), previous?.Webhook?.Speakers == true);
+        WebhookSettings? Hook() => type.SelectedIndex == 1 ? new(id, url.Text.Trim(), metadata.IsChecked == true,
+            transcript.IsChecked == true, summary.IsChecked == true, speakers.IsChecked == true) : null;
         body.Children.Add(Ui.Title(T("Run for events","Вызывать при событиях")));
         var choices = new List<CheckBox>();
         foreach (var e in events)

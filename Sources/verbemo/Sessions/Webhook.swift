@@ -10,6 +10,49 @@ private final class NoWebhookRedirects: NSObject, URLSessionTaskDelegate {
 struct Webhook: Codable, Equatable, Sendable {
     var id = UUID()
     var url = ""
+    var metadata = true
+    var transcript = false
+    var speakers = false
+    var summary = false
+
+    func snapshot(_ event: String, _ occurrence: UUID, _ delivery: UUID, _ date: Date,
+                  _ directory: URL, _ artifacts: URL, test: Bool = false) throws -> Data {
+        func read(_ root: URL, _ name: String) -> Data? {
+            let path = root.appendingPathComponent(name)
+            guard !test, (try? path.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])).map({
+                $0.isRegularFile == true && $0.isSymbolicLink != true
+            }) == true else { return nil }
+            return try? Data(contentsOf: path)
+        }
+        func object(_ root: URL, _ name: String) -> [String: Any] {
+            guard let data = read(root, name) else { return [:] }
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        }
+        var data: [String: Any] = [:]
+        if metadata {
+            let title = object(directory, "meta.json")["title"] as? String
+            data["metadata"] = ["id": test ? "demo" : directory.lastPathComponent,
+                                "title": test ? "Demo" : title ?? directory.lastPathComponent]
+        }
+        if transcript {
+            let segments = object(artifacts, "transcript.json")["segments"] as? [[String: Any]]
+            data["transcript"] = segments?.map { $0.filter { ["start_ms", "end_ms", "text", "speaker"].contains($0.key) } } as Any? ?? NSNull()
+            if test { data["transcript"] = [["start_ms": 0, "end_ms": 1000, "text": "Hello", "speaker": "me"]] }
+        }
+        if summary {
+            let text = read(artifacts, "summary.md").flatMap { String(data: $0, encoding: .utf8) }
+            data["summary"] = test ? "Demo summary" : (text as Any? ?? NSNull())
+        }
+        if speakers {
+            let names = object(artifacts, "speakers.json")["names"] as? [String: String]
+            data["speakers"] = test ? ["me": "Alex"] : (names as Any? ?? NSNull())
+        }
+        return try JSONSerialization.data(withJSONObject: [
+            "schema_version": 1, "event_id": occurrence.uuidString.lowercased(),
+            "delivery_id": delivery.uuidString.lowercased(), "event": event,
+            "occurred_at": ISO8601DateFormatter().string(from: date), "test": test, "data": data
+        ], options: [.sortedKeys])
+    }
 
     var endpoint: URL? {
         guard let value = URL(string: url), let host = value.host, !host.isEmpty, value.user == nil,

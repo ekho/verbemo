@@ -299,7 +299,7 @@ public sealed class SpeakerNameSettings
     public string? Model { get; set; }
 }
 
-public sealed record WebhookSettings(Guid Id, string Url)
+public sealed record WebhookSettings(Guid Id, string Url, bool Metadata = true, bool Transcript = false, bool Summary = false, bool Speakers = false)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public Uri? Endpoint => Uri.TryCreate(Url, UriKind.Absolute, out var u) && u.UserInfo.Length == 0 &&
