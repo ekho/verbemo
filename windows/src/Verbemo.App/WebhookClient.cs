@@ -62,7 +62,7 @@ internal static class WebhookClient
     };
 
     internal static string Key(Guid id) => "Webhook." + id;
-    internal static async Task<int> Post(WebhookSettings hook, string body, string? secret = null)
+    internal static async Task<(int Code, string Preview)> Post(WebhookSettings hook, string body, string? secret = null, bool preview = false)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, hook.Endpoint ?? throw new InvalidOperationException())
             { Content = new StringContent(body, Encoding.UTF8, "application/json") };
@@ -75,7 +75,20 @@ internal static class WebhookClient
             request.Headers.Add(basic ? "Authorization" : hook.Field, basic
                 ? "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(hook.Field + ":" + secret)) : secret);
         }
-        using var response = await Client.SendAsync(request).ConfigureAwait(false);
-        return (int)response.StatusCode;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        var code = (int)response.StatusCode;
+        if (!preview) return (code, "");
+        var buffer = new byte[1024];
+        using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+        var count = await stream.ReadAtLeastAsync(buffer, buffer.Length, false, timeout.Token).ConfigureAwait(false);
+        var text = Encoding.UTF8.GetString(buffer, 0, count);
+        if (!string.IsNullOrEmpty(secret))
+        {
+            text = text.Replace(secret, "•••");
+            foreach (var part in request.Headers.SelectMany(p => p.Value).SelectMany(v => v.Split(' ', StringSplitOptions.RemoveEmptyEntries)))
+                text = text.Replace(part, "•••");
+        }
+        return (code, text);
     }
 }

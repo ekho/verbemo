@@ -85,20 +85,30 @@ struct Webhook: Codable, Equatable, Sendable {
         return value
     }
 
-    func post(_ body: Data, secret: String? = nil) async throws -> Int {
+    func post(_ body: Data, secret: String? = nil, preview: Bool = false) async throws -> (Int, String) {
         guard let endpoint else { throw URLError(.badURL) }
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let (name, value) = try authorization(secret) { request.setValue(value, forHTTPHeaderField: name) }
+        let header = try authorization(secret)
+        if let (name, value) = header { request.setValue(value, forHTTPHeaderField: name) }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForResource = 30
         config.urlCredentialStorage = nil
         let session = URLSession(configuration: config, delegate: NoWebhookRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (_, response) = try await session.data(for: request)
+        let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        return http.statusCode
+        guard preview else { return (http.statusCode, "") }
+        var result = Data()
+        for try await byte in bytes.prefix(1024) { result.append(byte) }
+        var text = String(decoding: result, as: UTF8.self)
+        if let token = header?.1 {
+            for part in [token] + token.split(separator: " ").map(String.init) where !part.isEmpty {
+                text = text.replacingOccurrences(of: part, with: "•••")
+            }
+        }
+        return (http.statusCode, text)
     }
 }

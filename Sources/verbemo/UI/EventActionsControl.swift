@@ -157,6 +157,7 @@ final class EventActionsControl: NSControl {
 
 private struct ActionEditor: View {
     @State private var secret = ""
+    @State private var testing = false
     @State private var status = ""
     @State private var newHook = Webhook()
     @State var draft: EventAction
@@ -182,6 +183,8 @@ private struct ActionEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(isNew ? localised("New action", "Новое действие") : localised("Edit action", "Редактирование действия")).font(.title2)
+            ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
             TextField(localised("Name", "Название"), text: $draft.name)
             Picker(localised("Type", "Тип"), selection: Binding(get: { draft.webhook != nil }, set: {
                 draft.webhook = $0 ? newHook : nil
@@ -235,7 +238,27 @@ private struct ActionEditor: View {
             }
             Toggle(draft.enabled ? localised("Action enabled", "Действие включено") : localised("Action disabled", "Действие выключено"),
                    isOn: $draft.enabled).toggleStyle(.switch)
+            if let hook = draft.webhook {
+                Button(localised("Test webhook", "Проверить вебхук")) {
+                    let event = draft.events.first ?? "meeting.created"
+                    let value = secret.isEmpty ? nil : secret
+                    testing = true
+                    status = ""
+                    Task {
+                        defer { testing = false }
+                        let start = Date()
+                        do {
+                            let path = URL(fileURLWithPath: "/")
+                            let body = try hook.snapshot(event, UUID(), UUID(), start, path, path, test: true)
+                            let (code, response) = try await hook.post(body, secret: value, preview: true)
+                            status = "HTTP \(code) · \(Int(Date().timeIntervalSince(start) * 1000)) ms\n" + response
+                        } catch { status = localised("Check URL, network and credentials", "Проверьте URL, сеть и авторизацию") }
+                    }
+                }.disabled(testing || hook.endpoint == nil || !hook.validAuth)
+            }
             if !status.isEmpty { Text(status).textSelection(.enabled) }
+            }.padding(4)
+            }.frame(height: min(590, (NSScreen.main?.visibleFrame.height ?? 760) - 180))
             HStack {
                 if !isNew { Button(localised("Delete action…", "Удалить действие…"), role: .destructive, action: remove) }
                 Spacer()
@@ -244,6 +267,6 @@ private struct ActionEditor: View {
                     .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                               (draft.webhook.map { $0.endpoint == nil || !$0.validAuth || ($0.auth != "none" && $0.credential == nil && secret.isEmpty) } ?? draft.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.events.isEmpty)
             }
-        }.padding(20).frame(minWidth: 410, idealWidth: 490)
+        }.padding(20).frame(width: 490)
     }
 }

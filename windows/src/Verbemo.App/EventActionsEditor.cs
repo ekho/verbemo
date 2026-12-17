@@ -158,6 +158,27 @@ internal sealed class EventActionsEditor : StackPanel
             body.Children.Add(box);
             choices.Add(box);
         }
+        var result = Ui.Detail("");
+        var test = Ui.Button(T("Test webhook","Проверить вебхук"), () => { });
+        test.Click += async (_, _) =>
+        {
+            if (Hook() is not { } hook) return;
+            test.IsEnabled = false;
+            result.Text = "";
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                var code = choices.FirstOrDefault(b => b.IsChecked == true)?.Tag as string ?? "meeting.created";
+                var bodyJson = WebhookClient.Snapshot(hook, code, Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow, "", "", true);
+                var response = await WebhookClient.Post(hook, bodyJson, secret.Password.Length == 0 ? null : secret.Password, true);
+                result.Text = $"HTTP {response.Code} · {clock.ElapsedMilliseconds} ms\n{response.Preview}";
+            }
+            catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or InvalidOperationException or FormatException or IOException or ArgumentException)
+            { result.Text = T("Check URL, network and credentials", "Проверьте URL, сеть и авторизацию"); }
+            finally { test.IsEnabled = true; }
+        };
+        hookPanel.Children.Add(test);
+        hookPanel.Children.Add(result);
         var exampleTitle = Ui.Title(T("Example","Пример вызова"));
         body.Children.Add(exampleTitle);
         var preview = Ui.Detail("");

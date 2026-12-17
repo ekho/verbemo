@@ -43,3 +43,13 @@ extension WebhookTests {
         #expect(throws: URLError.self) { try Webhook(auth: "header").authorization(nil) }
     }
 }
+
+extension WebhookTests {
+    @Test func testPayload() throws {
+        let path = URL(fileURLWithPath: "/")
+        let bytes = try Webhook(summary: true).snapshot("summary.ready", UUID(), UUID(), Date(), path, path, test: true)
+        let json = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        #expect(json["test"] as? Bool == true)
+        #expect((json["data"] as? [String: Any])?["summary"] as? String == "Demo summary")
+    }
+}
