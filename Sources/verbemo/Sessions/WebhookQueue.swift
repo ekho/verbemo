@@ -1,0 +1,119 @@
+import Foundation
+import os
+
+struct WebhookDelivery: Codable, Sendable, Identifiable, Equatable {
+    enum State: String, Codable { case waiting, delivered, failed, cancelled }
+    let id: UUID
+    let handler: UUID
+    let meeting: String
+    let event: String
+    let created: Date
+    var next: Date
+    var attempts = 0
+    var result = ""
+    var state = State.waiting
+    var running = false
+
+    mutating func finish(_ code: Int, at now: Date) {
+        running = false
+        result = code > 0 ? "HTTP \(code)" : (code == 0 ? "Network" : "Configuration")
+        if (200..<300).contains(code) { state = .delivered; return }
+        let delay = [10, 60, 300, 1800, 3600][min(4, max(0, attempts - 1))]
+        next = now.addingTimeInterval(TimeInterval(delay))
+        if !(code == 0 || code == 408 || code == 429 || code >= 500) || next.timeIntervalSince(created) > 86400 {
+            state = .failed
+        }
+    }
+}
+
+final class WebhookQueue: Sendable {
+    static let shared = WebhookQueue(root: Home.current.configDirectory.appendingPathComponent("webhooks"))
+    private let root: URL
+    private let rows: OSAllocatedUnfairLock<[UUID: WebhookDelivery]>
+
+    init(root: URL) {
+        self.root = root
+        var entries: [UUID: WebhookDelivery] = [:]
+        for file in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] where file.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: file),
+                  var row = try? JSONDecoder().decode(WebhookDelivery.self, from: data),
+                  file.deletingPathExtension().lastPathComponent == row.id.uuidString else { continue }
+            row.running = false
+            entries[row.id] = row
+        }
+        rows = OSAllocatedUnfairLock(initialState: entries)
+    }
+
+    private func path(_ id: UUID, _ suffix: String) -> URL {
+        root.appendingPathComponent(id.uuidString).appendingPathExtension(suffix)
+    }
+
+    private func write(_ row: WebhookDelivery) throws {
+        try JSONEncoder().encode(row).write(to: path(row.id, "json"), options: .atomic)
+    }
+
+    func enqueue(_ row: WebhookDelivery, body: Data) throws {
+        try rows.withLock { items in
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            try body.write(to: path(row.id, "body"), options: .atomic)
+            do { try write(row) }
+            catch { try? FileManager.default.removeItem(at: path(row.id, "body")); throw error }
+            items[row.id] = row
+        }
+    }
+
+    var history: [WebhookDelivery] { rows.withLock { Array($0.values) }.sorted { $0.created > $1.created } }
+
+    func start() {
+        Task(priority: .utility) {
+            while !Task.isCancelled {
+                let now = Date()
+                let due = rows.withLock { items in
+                    items.values.filter { $0.state == .waiting && !$0.running && $0.next <= now }.map(\.id)
+                }
+                for id in due { await attempt(id, now: Date()) }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    func attempt(_ id: UUID, now: Date, actions: [EventAction] = EventAction.configured,
+                 send: @Sendable (Webhook, Data) async throws -> Int = { try await $0.post($1).0 }) async {
+        let claimed = rows.withLock { items -> WebhookDelivery? in
+            guard var item = items[id], !item.running, item.state == .waiting, item.next <= now else { return nil }
+            if now.timeIntervalSince(item.created) > 86400 {
+                item.state = .failed
+                item.result = "Expired"
+                items[id] = item
+                try? write(item)
+                return nil
+            }
+            item.running = true
+            items[id] = item
+            return item
+        }
+        guard var row = claimed else { return }
+        let matches = actions.filter { $0.webhook?.id == row.handler }
+        if matches.count == 1, matches.first?.enabled == false {
+            rows.withLock { $0[id]?.running = false }
+            return
+        }
+        row.attempts += 1
+        let code: Int
+        do {
+            guard matches.count == 1, let hook = matches.first?.webhook else { throw URLError(.badURL) }
+            let body = try Data(contentsOf: path(id, "body"))
+            code = try await send(hook, body)
+        } catch let error as URLError where ![.badURL, .userAuthenticationRequired].contains(error.code) {
+            code = 0
+        } catch { code = -1 }
+        row.finish(code, at: max(now, Date()))
+        rows.withLock { items in
+            guard items[id]?.running == true else { return }
+            items[id] = row
+            do { try write(row) }
+            catch { items[id]?.result = "Storage"; items[id]?.state = .failed }
+        }
+    }
+}

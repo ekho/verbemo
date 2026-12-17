@@ -53,8 +53,13 @@ struct EventAction: Codable, Equatable, Sendable {
         let occurred = Date()
         for action in actions where action.enabled && action.events.contains(event) {
             if let hook = action.webhook {
-                if let body = try? hook.snapshot(event, occurrence, UUID(), occurred, directory, artifacts ?? directory) {
-                    Task { _ = try? await hook.post(body) }
+                let row = WebhookDelivery(id: UUID(), handler: hook.id, meeting: directory.path, event: event,
+                                          created: occurred, next: occurred)
+                do {
+                    let body = try hook.snapshot(event, occurrence, row.id, occurred, directory, artifacts ?? directory)
+                    try WebhookQueue.shared.enqueue(row, body: body)
+                } catch {
+                    appendSessionLog("Webhook snapshot could not be saved", to: logDirectory, file: logFile)
                 }
                 continue
             }

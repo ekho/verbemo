@@ -22,7 +22,7 @@ internal static class EventActions
         var occurrence = Guid.NewGuid();
         var occurred = DateTimeOffset.UtcNow;
         foreach (var target in targets)
-            if (target.Webhook is { } hook) _ = WebhookClient.Post(hook, WebhookClient.Snapshot(hook, code, occurrence, Guid.NewGuid(), occurred, directory, artifacts ?? directory));
+            if (target.Webhook is { } hook) WebhookQueue.Capture(settings, hook, code, occurrence, occurred, directory, artifacts ?? directory);
         var tasks = targets.Where(action => action.Webhook is null)
             .Select(action => Task.Run(() => RunAsync(action, code, directory, clock, limit, logPath ?? Path.Combine(directory, "transcribe.log")))).ToArray();
         if (tasks.Length == 0) return;

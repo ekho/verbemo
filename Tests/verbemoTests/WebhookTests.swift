@@ -53,3 +53,32 @@ extension WebhookTests {
         #expect((json["data"] as? [String: Any])?["summary"] as? String == "Demo summary")
     }
 }
+
+extension WebhookTests {
+    @Test func restartAndRotate() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let now = Date()
+        var hook = Webhook(url: "https://a.invalid")
+        let row = WebhookDelivery(id: UUID(), handler: hook.id, meeting: "demo", event: "summary.ready", created: now, next: now)
+        let first = WebhookQueue(root: dir)
+        try first.enqueue(row, body: Data("original".utf8))
+        var action = EventAction(name: "demo", script: "", events: [row.event], enabled: true, webhook: hook)
+        await first.attempt(row.id, now: now, actions: [action]) { target, _ in
+            #expect(target.url == "https://a.invalid")
+            return 503
+        }
+        let retry = WebhookQueue(root: dir)
+        let pending = try #require(retry.history.first)
+        #expect(pending.attempts == 1 && pending.next.timeIntervalSince(now) >= 10)
+        hook.url = "https://b.invalid"
+        hook.auth = "header"
+        action.webhook = hook
+        await retry.attempt(row.id, now: pending.next, actions: [action]) { target, bytes in
+            #expect(target.url == "https://b.invalid" && target.auth == "header")
+            #expect(bytes == Data("original".utf8))
+            return 202
+        }
+        #expect(retry.history.first?.state == .delivered)
+    }
+}
