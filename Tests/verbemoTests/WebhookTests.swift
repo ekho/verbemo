@@ -34,3 +34,12 @@ extension WebhookTests {
         }
     }
 }
+
+extension WebhookTests {
+    @Test func auth() throws {
+        #expect(try Webhook(auth: "basic", field: "a").authorization("b")?.1 == "Basic YTpi")
+        #expect(try Webhook(auth: "header", field: "X-Key").authorization("key")?.0 == "X-Key")
+        #expect(!Webhook(auth: "header", field: "Host").validAuth)
+        #expect(throws: URLError.self) { try Webhook(auth: "header").authorization(nil) }
+    }
+}

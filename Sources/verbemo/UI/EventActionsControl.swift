@@ -120,7 +120,10 @@ final class EventActionsControl: NSControl {
             guard response == .alertSecondButtonReturn else { return }
             var updated = actions
             updated.remove(at: index)
-            if self.persist(updated, replacing: actions) { self.closeEditor() }
+            if self.persist(updated, replacing: actions) {
+                WebhookSecrets.remove(actions[index].webhook?.credential)
+                self.closeEditor()
+            }
         }
     }
 
@@ -139,7 +142,12 @@ final class EventActionsControl: NSControl {
         }, save: { draft in
             var updated = actions
             if isNew { updated.append(draft) } else { updated[index] = draft }
-            if self.persist(updated, replacing: actions) { self.closeEditor() }
+            let saved = self.persist(updated, replacing: actions)
+            if initial.webhook?.credential != draft.webhook?.credential {
+                WebhookSecrets.remove(saved ? initial.webhook?.credential : draft.webhook?.credential)
+            }
+            if saved { self.closeEditor() }
+            return saved
         })
         let window = NSWindow(contentViewController: NSHostingController(rootView: editor))
         sheet = window
@@ -148,13 +156,28 @@ final class EventActionsControl: NSControl {
 }
 
 private struct ActionEditor: View {
+    @State private var secret = ""
+    @State private var status = ""
     @State private var newHook = Webhook()
     @State var draft: EventAction
     let isNew: Bool
     let example: (String) -> String
     let cancel: () -> Void
     let remove: () -> Void
-    let save: (EventAction) -> Void
+    let save: (EventAction) -> Bool
+
+    private func persist() {
+        var action = draft
+        if let hook = draft.webhook {
+            action.script = ""
+            if hook.auth == "none" { action.webhook?.credential = nil }
+            else if !secret.isEmpty {
+                do { action.webhook?.credential = try WebhookSecrets.store(secret) }
+                catch { status = localised("Keychain unavailable", "Связка ключей недоступна"); return }
+            }
+        }
+        if !save(action) { status = localised("Could not save", "Не удалось сохранить") }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -168,6 +191,19 @@ private struct ActionEditor: View {
             }.pickerStyle(.segmented).disabled(!isNew)
             if let hook = Binding($draft.webhook) {
                 TextField("URL", text: hook.url)
+                Picker(localised("Authentication", "Авторизация"), selection: hook.auth) {
+                    Text(localised("None", "Нет")).tag("none")
+                    Text("Header Auth").tag("header")
+                    Text("Basic Auth").tag("basic")
+                }.onChange(of: hook.auth.wrappedValue) { _, mode in
+                    secret = ""
+                    draft.webhook?.credential = nil
+                    draft.webhook?.field = mode == "header" ? "Authorization" : ""
+                }
+                if hook.auth.wrappedValue != "none" {
+                    TextField(hook.auth.wrappedValue == "header" ? localised("Header", "Заголовок") : localised("Username", "Логин"), text: hook.field)
+                    SecureField(hook.credential.wrappedValue == nil ? localised("Secret", "Секрет") : localised("Leave blank to keep secret", "Оставьте пустым, чтобы сохранить секрет"), text: $secret)
+                }
                 HStack {
                     Toggle(localised("Metadata", "Метаданные"), isOn: hook.metadata)
                     Toggle(localised("Transcript", "Текст"), isOn: hook.transcript)
@@ -199,13 +235,14 @@ private struct ActionEditor: View {
             }
             Toggle(draft.enabled ? localised("Action enabled", "Действие включено") : localised("Action disabled", "Действие выключено"),
                    isOn: $draft.enabled).toggleStyle(.switch)
+            if !status.isEmpty { Text(status).textSelection(.enabled) }
             HStack {
                 if !isNew { Button(localised("Delete action…", "Удалить действие…"), role: .destructive, action: remove) }
                 Spacer()
                 Button(localised("Cancel", "Отмена"), action: cancel).keyboardShortcut(.cancelAction)
-                Button(localised("Save", "Сохранить")) { if draft.webhook != nil { draft.script = "" }; save(draft) }.keyboardShortcut(.defaultAction)
+                Button(localised("Save", "Сохранить")) { persist() }.keyboardShortcut(.defaultAction)
                     .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              (draft.webhook.map { $0.endpoint == nil } ?? draft.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.events.isEmpty)
+                              (draft.webhook.map { $0.endpoint == nil || !$0.validAuth || ($0.auth != "none" && $0.credential == nil && secret.isEmpty) } ?? draft.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.events.isEmpty)
             }
         }.padding(20).frame(minWidth: 410, idealWidth: 490)
     }

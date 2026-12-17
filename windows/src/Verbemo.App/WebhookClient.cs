@@ -52,10 +52,29 @@ internal static class WebhookClient
             @event = code, occurred_at = occurred.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture), test, data });
     }
 
-    internal static async Task<int> Post(WebhookSettings hook, string body)
+    internal static bool ValidAuth(WebhookSettings hook) => hook.Auth switch
+    {
+        "none" => true,
+        "basic" => !string.IsNullOrEmpty(hook.Field) && hook.Field.IndexOfAny([':', '\r', '\n']) < 0,
+        "header" => !string.IsNullOrEmpty(hook.Field) && hook.Field.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') &&
+            hook.Field.ToLowerInvariant() is not ("host" or "content-length" or "content-type" or "connection" or "transfer-encoding"),
+        _ => false
+    };
+
+    internal static string Key(Guid id) => "Webhook." + id;
+    internal static async Task<int> Post(WebhookSettings hook, string body, string? secret = null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, hook.Endpoint ?? throw new InvalidOperationException())
             { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        if (!ValidAuth(hook)) throw new InvalidOperationException();
+        if (hook.Auth != "none")
+        {
+            secret ??= hook.Credential is Guid id ? new SecretStore().Get(Key(id)) : null;
+            if (string.IsNullOrEmpty(secret) || secret.IndexOfAny(['\r', '\n']) >= 0) throw new InvalidOperationException();
+            var basic = hook.Auth == "basic";
+            request.Headers.Add(basic ? "Authorization" : hook.Field, basic
+                ? "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(hook.Field + ":" + secret)) : secret);
+        }
         using var response = await Client.SendAsync(request).ConfigureAwait(false);
         return (int)response.StatusCode;
     }

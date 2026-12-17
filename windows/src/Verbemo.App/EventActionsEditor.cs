@@ -67,7 +67,7 @@ internal sealed class EventActionsEditor : StackPanel
     private bool Replace(EventActionSettings? previous, EventActionSettings? next)
     {
         var index = previous is null ? -1 : Array.FindIndex(displayed, action => ReferenceEquals(action, previous));
-        return save(list =>
+        var saved = save(list =>
         {
             if (previous is null && next is not null) { list.Add(next); return; }
             if (previous is null || index < 0 || index >= list.Count ||
@@ -76,6 +76,13 @@ internal sealed class EventActionsEditor : StackPanel
                     "Действие изменилось. Откройте его заново, чтобы изменить текущие настройки."));
             if (next is null) list.RemoveAt(index); else list[index] = next;
         });
+        var unused = saved ? previous?.Webhook?.Credential : next?.Webhook?.Credential;
+        if (unused is Guid id && previous?.Webhook?.Credential != next?.Webhook?.Credential)
+        {
+            try { new SecretStore().Set(WebhookClient.Key(id), null); }
+            catch (System.ComponentModel.Win32Exception) { MessageBox.Show(T("Could not remove the old credential.", "Не удалось удалить прежний секрет.")); }
+        }
+        return saved;
     }
 
     private bool Remove(EventActionSettings action, Window owner)
@@ -126,8 +133,22 @@ internal sealed class EventActionsEditor : StackPanel
         var transcript = Include(T("Transcript","Расшифровка"), previous?.Webhook?.Transcript == true);
         var summary = Include(T("Summary","Сводка"), previous?.Webhook?.Summary == true);
         var speakers = Include(T("Speakers","Говорящие"), previous?.Webhook?.Speakers == true);
+        var modes = new[] { "none", "header", "basic" };
+        var auth = new ComboBox { ItemsSource = new[] { T("None","Нет"), "Header Auth", "Basic Auth" },
+            SelectedIndex = Array.IndexOf(modes, previous?.Webhook?.Auth ?? "none") };
+        AutomationProperties.SetName(auth, T("Authentication","Авторизация"));
+        hookPanel.Children.Add(auth);
+        var field = new TextBox { Text = previous?.Webhook?.Field ?? "Authorization" };
+        var secret = new PasswordBox();
+        var caption = Ui.Detail("");
+        hookPanel.Children.Add(caption);
+        hookPanel.Children.Add(field);
+        hookPanel.Children.Add(secret);
+        AutomationProperties.SetName(secret, T("Secret","Секрет"));
+        var credential = previous?.Webhook?.Credential;
         WebhookSettings? Hook() => type.SelectedIndex == 1 ? new(id, url.Text.Trim(), metadata.IsChecked == true,
-            transcript.IsChecked == true, summary.IsChecked == true, speakers.IsChecked == true) : null;
+            transcript.IsChecked == true, summary.IsChecked == true, speakers.IsChecked == true,
+            auth.SelectedIndex < 0 ? "" : modes[auth.SelectedIndex], field.Text, credential) : null;
         body.Children.Add(Ui.Title(T("Run for events","Вызывать при событиях")));
         var choices = new List<CheckBox>();
         foreach (var e in events)
@@ -156,7 +177,15 @@ internal sealed class EventActionsEditor : StackPanel
         body.Children.Add(cancel);
         var apply = Ui.Button(T("Save","Сохранить"), () =>
         {
-            if (Replace(previous, new EventActionSettings { Name = name.Text.Trim(), Webhook = Hook(), Script = Hook() is null ? path.Text.Trim() : "",
+            var hook = Hook();
+            if (hook is { Auth: not "none" } && secret.Password.Length > 0)
+            {
+                var key = Guid.NewGuid();
+                try { new SecretStore().Set(WebhookClient.Key(key), secret.Password); }
+                catch (System.ComponentModel.Win32Exception) { MessageBox.Show(dialog, T("Cannot save secret", "Не удалось сохранить секрет")); return; }
+                hook = hook with { Credential = key };
+            }
+            if (Replace(previous, new EventActionSettings { Name = name.Text.Trim(), Webhook = hook, Script = Hook() is null ? path.Text.Trim() : "",
                 Events = choices.Where(b => b.IsChecked == true).Select(b => (string)b.Tag).ToList(), Enabled = enabled.IsChecked == true })) dialog.Close();
         }, accent: true);
         void Validate()
@@ -165,9 +194,23 @@ internal sealed class EventActionsEditor : StackPanel
             hookPanel.Visibility = hook is null ? Visibility.Collapsed : Visibility.Visible;
             pathField.Visibility = scriptTitle.Visibility = exampleTitle.Visibility = preview.Visibility =
                 hook is null ? Visibility.Visible : Visibility.Collapsed;
+            field.Visibility = secret.Visibility = caption.Visibility = auth.SelectedIndex > 0 ? Visibility.Visible : Visibility.Collapsed;
+            var label = auth.SelectedIndex == 1 ? T("Header","Заголовок") : T("Username","Логин");
+            AutomationProperties.SetName(field, label);
+            caption.Text = label + (credential is null ? T(" and secret"," и секрет") : T(" · Blank keeps secret"," · Пустое поле сохранит секрет"));
             apply.IsEnabled = !string.IsNullOrWhiteSpace(name.Text) &&
-                (hook is null ? !string.IsNullOrWhiteSpace(path.Text) : hook.Endpoint is not null) && choices.Any(b => b.IsChecked == true);
+                (hook is null ? !string.IsNullOrWhiteSpace(path.Text) : hook.Endpoint is not null && WebhookClient.ValidAuth(hook) &&
+                    (hook.Auth == "none" || credential.HasValue || !string.IsNullOrWhiteSpace(secret.Password))) && choices.Any(b => b.IsChecked == true);
         }
+        auth.SelectionChanged += (_, _) =>
+        {
+            credential = null;
+            secret.Clear();
+            field.Text = auth.SelectedIndex == 1 ? "Authorization" : "";
+            Validate();
+        };
+        field.TextChanged += (_, _) => Validate();
+        secret.PasswordChanged += (_, _) => Validate();
         type.SelectionChanged += (_, _) => Validate();
         url.TextChanged += (_, _) => Validate();
         name.TextChanged += (_, _) => Validate();

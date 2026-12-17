@@ -10,6 +10,30 @@ private final class NoWebhookRedirects: NSObject, URLSessionTaskDelegate {
 struct Webhook: Codable, Equatable, Sendable {
     var id = UUID()
     var url = ""
+    var auth = "none"
+    var field = "Authorization"
+    var credential: UUID?
+
+    var validAuth: Bool {
+        switch auth {
+        case "none": return true
+        case "basic": return !field.isEmpty && !field.contains(":") && !field.contains(where: { $0.isNewline })
+        case "header":
+            return field.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil &&
+                !["host", "content-length", "content-type", "transfer-encoding", "connection"].contains(field.lowercased())
+        default: return false
+        }
+    }
+
+    func authorization(_ input: String?) throws -> (String, String)? {
+        guard validAuth else { throw URLError(.badURL) }
+        if auth == "none" { return nil }
+        let value = try input ?? WebhookSecrets.read(credential)
+        guard !value.isEmpty, !value.contains(where: { $0.isNewline }) else { throw URLError(.userAuthenticationRequired) }
+        if auth == "basic" { return ("Authorization", "Basic " + Data((field + ":" + value).utf8).base64EncodedString()) }
+        return (field, value)
+    }
+
     var metadata = true
     var transcript = false
     var speakers = false
@@ -61,12 +85,13 @@ struct Webhook: Codable, Equatable, Sendable {
         return value
     }
 
-    func post(_ body: Data) async throws -> Int {
+    func post(_ body: Data, secret: String? = nil) async throws -> Int {
         guard let endpoint else { throw URLError(.badURL) }
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let (name, value) = try authorization(secret) { request.setValue(value, forHTTPHeaderField: name) }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForResource = 30
         config.urlCredentialStorage = nil
