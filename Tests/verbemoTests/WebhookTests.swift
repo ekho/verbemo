@@ -82,3 +82,25 @@ extension WebhookTests {
         #expect(retry.history.first?.state == .delivered)
     }
 }
+
+extension WebhookTests {
+    @Test func deletionAndExpiry() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = WebhookQueue(root: dir)
+        let now = Date()
+        for event in ["meeting.updated", "meeting.before_delete"] {
+            let item = WebhookDelivery(id: UUID(), handler: UUID(), meeting: dir.path, event: event, created: now, next: now)
+            try queue.enqueue(item, body: Data("demo".utf8))
+            try queue.change(item.id, cancel: true)
+            #expect(queue.history.contains { $0.id == item.id && $0.state == .cancelled })
+            try queue.change(item.id, cancel: false)
+        }
+        queue.purge(meeting: dir)
+        #expect(WebhookQueue(root: dir).history.map(\.event) == ["meeting.before_delete"])
+        try queue.setRetention(2)
+        queue.purge(now: now.addingTimeInterval(172801))
+        #expect(WebhookQueue(root: dir).history.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["days"])
+    }
+}

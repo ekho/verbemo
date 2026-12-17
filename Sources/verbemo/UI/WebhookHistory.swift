@@ -4,6 +4,7 @@ struct WebhookHistory: View {
     private let queue = WebhookQueue.shared
     @State private var rows: [WebhookDelivery] = []
     @State private var filter: WebhookDelivery.State?
+    @State private var days = WebhookQueue.shared.retention
     @State private var error = false
     let close: () -> Void
 
@@ -50,6 +51,13 @@ struct WebhookHistory: View {
                 }.padding(.vertical, 6)
             }.overlay { if visible.isEmpty { Text(localised("No deliveries", "Нет отправок")) } }
             if error { Text(localised("Could not save changes", "Не удалось сохранить изменения")) }
+            HStack {
+                Stepper(localised("Keep history for \(days) days", "Хранить историю, дней: \(days)"), value: $days, in: 1...365)
+                Button(localised("Apply", "Применить")) {
+                    do { try queue.setRetention(days); rows = queue.history }
+                    catch { self.error = true }
+                }
+            }
             Button(localised("Close", "Закрыть"), action: close).keyboardShortcut(.cancelAction)
         }.padding().frame(width: 520, height: 490).task {
             while !Task.isCancelled {

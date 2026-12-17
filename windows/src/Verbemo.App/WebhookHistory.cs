@@ -25,6 +25,20 @@ internal static class WebhookHistory
         System.Windows.Automation.AutomationProperties.SetName(filter, T("Status","Статус"));
         DockPanel.SetDock(filter, Dock.Top);
         body.Children.Add(filter);
+        var retention = new WrapPanel();
+        var (field, days) = Ui.Field(T("History days (1–365)", "Хранить историю, дней (1–365)"));
+        days.Text = queue.Retention.ToString();
+        System.Windows.Automation.AutomationProperties.SetName(days, T("History days", "Дней хранения"));
+        retention.Children.Add(field);
+        retention.Children.Add(Ui.Button(T("Apply","Применить"), () =>
+        {
+            if (!int.TryParse(days.Text, out var value) || value is < 1 or > 365) { MessageBox.Show(dialog, "1–365"); return; }
+            try { queue.Retention = value; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { MessageBox.Show(dialog, T("Cannot save","Не удалось сохранить")); }
+        }));
+        DockPanel.SetDock(retention, Dock.Bottom);
+        body.Children.Add(retention);
         var list = new StackPanel();
         body.Children.Add(new ScrollViewer { Content = list });
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };

@@ -90,6 +90,45 @@ internal sealed class WebhookQueue
         lock (rows) return rows.Values.OrderByDescending(row => row.Created).ToArray();
     }
 
+    internal int Retention
+    {
+        get
+        {
+            try
+            {
+                var file = Path.Combine(root, "days");
+                if (File.Exists(file) && int.TryParse(File.ReadAllText(file), out var days) && days is >= 1 and <= 365) return days;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Trace.WriteLine("Retention unavailable"); }
+            return 7;
+        }
+        set
+        {
+            if (value is < 1 or > 365) throw new ArgumentOutOfRangeException(nameof(value));
+            Directory.CreateDirectory(root);
+            File.WriteAllText(Path.Combine(root, "days"), value.ToString());
+            Purge();
+        }
+    }
+
+    internal void Purge(string? meeting = null)
+    {
+        var cutoff = DateTimeOffset.UtcNow.AddDays(-Retention);
+        lock (rows)
+        {
+            foreach (var item in rows.Values.Where(r => r.Created <= cutoff ||
+                (r.Event != "meeting.before_delete" && string.Equals(r.Meeting, meeting, StringComparison.OrdinalIgnoreCase))).ToArray())
+            {
+                rows.Remove(item.Id);
+                foreach (var suffix in new[] { ".body", ".json", ".tmp" })
+                {
+                    try { File.Delete(FileFor(item.Id, suffix)); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Trace.WriteLine("Webhook cleanup failed"); }
+                }
+            }
+        }
+    }
+
     internal bool IsActive(Guid id) { lock (rows) return active.Contains(id); }
 
     internal bool Change(Guid id, bool cancel)
@@ -108,8 +147,10 @@ internal sealed class WebhookQueue
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         try
         {
+            var cleanup = DateTimeOffset.MinValue;
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
+                if (DateTimeOffset.UtcNow >= cleanup) { Purge(); cleanup = DateTimeOffset.UtcNow.AddMinutes(1); }
                 foreach (var item in History().Where(row => row.State == "waiting" && row.Next <= DateTimeOffset.UtcNow))
                 {
                     token.ThrowIfCancellationRequested();

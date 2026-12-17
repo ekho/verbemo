@@ -77,10 +77,41 @@ final class WebhookQueue: Sendable {
         }
     }
 
+    var retention: Int {
+        guard let value = try? String(contentsOf: root.appendingPathComponent("days"), encoding: .utf8),
+              let days = Int(value), (1...365).contains(days) else { return 7 }
+        return days
+    }
+
+    func setRetention(_ days: Int) throws {
+        guard (1...365).contains(days) else { throw CocoaError(.fileWriteUnknown) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try String(days).write(to: root.appendingPathComponent("days"), atomically: true, encoding: .utf8)
+        purge()
+    }
+
+    func purge(meeting: URL? = nil, now: Date = Date()) {
+        let cutoff = now.addingTimeInterval(-Double(retention) * 86400)
+        rows.withLock { items in
+            let expired = items.values.filter {
+                $0.created <= cutoff || ($0.meeting == meeting?.path && $0.event != "meeting.before_delete")
+            }
+            for item in expired {
+                items.removeValue(forKey: item.id)
+                for suffix in ["body", "json"] {
+                    do { try FileManager.default.removeItem(at: path(item.id, suffix)) }
+                    catch { NSLog("Webhook file cleanup failed") }
+                }
+            }
+        }
+    }
+
     func start() {
         Task(priority: .utility) {
+            var cleanup = Date.distantPast
             while !Task.isCancelled {
                 let now = Date()
+                if now >= cleanup { purge(now: now); cleanup = now.addingTimeInterval(60) }
                 let due = rows.withLock { items in
                     items.values.filter { $0.state == .waiting && !$0.running && $0.next <= now }.map(\.id)
                 }

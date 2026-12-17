@@ -87,8 +87,11 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         analytics = new AnalyticsService(dataDirectory, () => Settings, () => !ConfigUnreadable, httpClient);
         processing = new ProcessingCoordinator(() => Settings, () => !ConfigUnreadable, secrets, models, httpClient, analytics, actionSettings: Webhooks.Settings);
         Deletions = new SessionDeletionController(processing.TryReserveIdleSession, directory =>
+        {
             Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(directory, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
-                Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin),
+                Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+            Webhooks.Purge(directory);
+        },
             beforeRecycle: directory => EventActions.StartAsync(Webhooks.Settings(), "meeting.before_delete", directory, Path.Combine(DataDirectory, "event-actions.log")));
         Deletions.Changed += (_, _) => SessionsChanged?.Invoke(this, EventArgs.Empty);
         Deletions.Failed += (_, error) => Notify("Verbemo", error.Message, NotificationKind.Error);
