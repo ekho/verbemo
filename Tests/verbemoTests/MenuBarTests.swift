@@ -63,6 +63,9 @@ struct MenuBarTests {
             "Открыть Verbemo", "", "Автозапись встреч", "Начать запись", "Импортировать запись…", "",
             "Настройки…", "", "Выйти",
         ])
+        // Check hidden items too: the connection status used to appear only after an update.
+        let beforeSettings = tray.menu.items.prefix { $0.title != "Настройки…" }
+        #expect(beforeSettings.last?.isSeparatorItem == true)
         var pauses = 0
         tray.onTogglePause = { pauses += 1 }
         #expect(!tray.performOfferedItem(titled: "Пауза"))

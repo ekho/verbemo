@@ -36,7 +36,6 @@ final class MenuBarController {
     private let pauseItem: NSMenuItem
     private let autoRecordItem: NSMenuItem
     private let autoRecordStatus: NSMenuItem
-    private let ktalkStatus = NSMenuItem()
     private let setupItem: NSMenuItem
 
     var onToggle: (() -> Void)?
@@ -45,7 +44,6 @@ final class MenuBarController {
     var onShowMeetings: (() -> Void)?
     var onShowRecording: (() -> Void)?
     var onImport: (() -> Void)?
-    var onShowKTalk: (() -> Void)?
     var onShowSettings: (() -> Void)?
     var onShowSetup: (() -> Void)?
     var onQuit: (() -> Void)?
@@ -90,9 +88,6 @@ final class MenuBarController {
 
         let settings = NSMenuItem(title: localised("Settings…", "Настройки…"),
             action: #selector(showSettingsClicked), keyEquivalent: ",")
-        ktalkStatus.isHidden = true
-        ktalkStatus.action = #selector(showKTalk)
-        menu.addItem(ktalkStatus)
         menu.addItem(settings)
         configProblemItem = NSMenuItem(title: "", action: #selector(showSettingsClicked), keyEquivalent: "")
         configProblemItem.isHidden = true
@@ -106,7 +101,7 @@ final class MenuBarController {
         menu.addItem(quit)
 
         for item in [stateLabel, toggleItem, pauseItem, autoRecordItem,
-                     autoRecordStatus, ktalkStatus, importItem, settings, configProblemItem, setupItem, meetings, quit] {
+                     autoRecordStatus, importItem, settings, configProblemItem, setupItem, meetings, quit] {
             item.target = self
         }
         recordingRow.onOpen = { [weak self] in self?.statusClicked() }
@@ -243,14 +238,6 @@ final class MenuBarController {
         configProblemItem.title = headline.map { "⚠︎ " + $0 } ?? ""
         configProblemItem.isHidden = headline == nil
     }
-
-    /// Keep routine detection status quiet; show only exceptions.
-    func updateKTalk(_ detail: String?) {
-        ktalkStatus.isHidden = detail == nil
-        if let detail { ktalkStatus.title = detail }
-    }
-
-    @objc private func showKTalk() { onShowKTalk?() }
 
     func updateAutoRecord(enabled: Bool, notice: AutoRecordController.Notice?) {
         autoRecordItem.state = enabled ? .on : .off

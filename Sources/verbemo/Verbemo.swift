@@ -437,10 +437,6 @@ final class AppController {
             self.window.bringToFront()
         }
         menuBar.onImport = { [weak self] in self?.chooseMediaToImport() }
-        menuBar.onShowKTalk = { [weak self] in
-            self?.window.navigate(.ktalk)
-            self?.window.bringToFront()
-        }
         menuBar.onShowSettings = { [weak self] in self?.showSettings() }
         menuBar.onShowSetup = { [weak self] in self?.showSetup() }
         window.onCheckForUpdates = { [weak self] in self?.checkForUpdates() }
@@ -926,7 +922,6 @@ final class AppController {
         let status = [connection?.detail ?? callIntegrations.statusText, session?.captureSource.title,
                       restartBlocked ? localised("Restart is available after the call and recording end.", "Перезапуск доступен после окончания встречи и записи.") : nil,
                       connection == .connected ? nil : ktalkLaunchError].compactMap { $0 }.joined(separator: "\n")
-        menuBar.updateKTalk(connection?.detail)
         window.settings.updateKTalkStatus(status, connection: connection, busy: ktalkLaunchTask != nil, blocked: !ktalkLaunchAllowed)
         window.settings.updateAccessibility(accessibility)
         let decision = autoRecord.enabled ? access.automaticBlockReason ?? autoRecord.notice?.title ?? autoRecord.lastDecision : nil
