@@ -299,8 +299,16 @@ public sealed class SpeakerNameSettings
     public string? Model { get; set; }
 }
 
+public sealed record WebhookSettings(Guid Id, string Url)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Uri? Endpoint => Uri.TryCreate(Url, UriKind.Absolute, out var u) && u.UserInfo.Length == 0 &&
+        (u.Scheme == "https" || (u.Scheme == "http" && u.IsLoopback)) ? u : null;
+}
+
 public sealed class EventActionSettings
 {
+    public WebhookSettings? Webhook { get; set; }
     public string Name { get; set; } = "";
     public string Script { get; set; } = "";
     public List<string> Events { get; set; } = [];

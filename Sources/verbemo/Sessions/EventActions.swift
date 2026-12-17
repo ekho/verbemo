@@ -5,6 +5,7 @@ struct EventAction: Codable, Equatable, Sendable {
     var script: String
     var events: [String]
     var enabled: Bool
+    var webhook: Webhook?
 
     static func decode(_ raw: Any?) -> [EventAction]? {
         guard let raw, JSONSerialization.isValidJSONObject(raw),
@@ -49,6 +50,10 @@ struct EventAction: Codable, Equatable, Sendable {
         let logDirectory = event == "meeting.before_delete" ? Home.current.configDirectory : directory
         let logFile = event == "meeting.before_delete" ? "event-actions.log" : "transcribe.log"
         for action in actions where action.enabled && action.events.contains(event) {
+            if let hook = action.webhook {
+                Task { _ = try? await hook.post(JSONEncoder().encode(["event": event])) }
+                continue
+            }
             group.enter()
             Task(priority: .utility) {
                 defer { group.leave() }

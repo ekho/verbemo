@@ -18,7 +18,10 @@ internal static class EventActions
     {
         var clock = Stopwatch.StartNew();
         var limit = TimeSpan.FromSeconds(settings.EventActionTimeoutSeconds is >= 1 and <= 600 ? settings.EventActionTimeoutSeconds : 5);
-        var tasks = settings.EventActions.Where(action => action.Enabled && action.Events.Contains(code))
+        var targets = settings.EventActions.Where(action => action.Enabled && action.Events.Contains(code)).ToArray();
+        foreach (var target in targets)
+            if (target.Webhook is { } hook) _ = WebhookClient.Post(hook, System.Text.Json.JsonSerializer.Serialize(new { @event = code }));
+        var tasks = targets.Where(action => action.Webhook is null)
             .Select(action => Task.Run(() => RunAsync(action, code, directory, clock, limit, logPath ?? Path.Combine(directory, "transcribe.log")))).ToArray();
         if (tasks.Length == 0) return;
         var remaining = limit - clock.Elapsed;

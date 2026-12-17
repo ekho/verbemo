@@ -37,7 +37,7 @@ internal sealed class EventActionsEditor : StackPanel
 
     private EventActionSettings[] displayed = [];
     private static bool SameAction(EventActionSettings a, EventActionSettings b) =>
-        a.Name == b.Name && a.Script == b.Script && a.Enabled == b.Enabled && a.Events.SequenceEqual(b.Events);
+        a.Webhook == b.Webhook && a.Name == b.Name && a.Script == b.Script && a.Enabled == b.Enabled && a.Events.SequenceEqual(b.Events);
 
     internal void Refresh()
     {
@@ -54,7 +54,7 @@ internal sealed class EventActionsEditor : StackPanel
             row.Children.Add(edit);
             var toggle = Ui.Switch(action.Name);
             toggle.IsChecked = action.Enabled;
-            toggle.Click += (_, _) => Replace(action, new EventActionSettings { Name = action.Name, Script = action.Script, Events = action.Events, Enabled = toggle.IsChecked == true });
+            toggle.Click += (_, _) => Replace(action, new EventActionSettings { Name = action.Name, Webhook = action.Webhook, Script = action.Script, Events = action.Events, Enabled = toggle.IsChecked == true });
             row.Children.Add(toggle);
             var remove = Ui.Button("🗑", () => Remove(action, Window.GetWindow(this)));
             AutomationProperties.SetName(remove, T("Delete action", "Удалить действие") + " «" + action.Name + "»");
@@ -101,8 +101,22 @@ internal sealed class EventActionsEditor : StackPanel
         path.Text = previous?.Script ?? "";
         body.Children.Add(Ui.Title(T("Name","Название")));
         body.Children.Add(nameField);
-        body.Children.Add(Ui.Title(T("Script path","Путь к скрипту")));
+        var type = new ComboBox { ItemsSource = new[] { T("Script","Скрипт"), T("Webhook","Вебхук") },
+            SelectedIndex = previous?.Webhook is null ? 0 : 1, IsEnabled = previous is null };
+        AutomationProperties.SetName(type, T("Type","Тип"));
+        body.Children.Add(type);
+        var scriptTitle = Ui.Title(T("Script path","Путь к скрипту"));
+        body.Children.Add(scriptTitle);
         body.Children.Add(pathField);
+        var hookPanel = new StackPanel();
+        body.Children.Add(hookPanel);
+        var (urlField, url) = Ui.Field("URL");
+        AutomationProperties.SetName(url, "URL");
+        url.Text = previous?.Webhook?.Url ?? "";
+        hookPanel.Children.Add(urlField);
+        hookPanel.Children.Add(Ui.Detail(T("Pending deliveries will use this URL.", "Ожидающие отправки уйдут на этот адрес.")));
+        var id = previous?.Webhook?.Id ?? Guid.NewGuid();
+        WebhookSettings? Hook() => type.SelectedIndex == 1 ? new(id, url.Text.Trim()) : null;
         body.Children.Add(Ui.Title(T("Run for events","Вызывать при событиях")));
         var choices = new List<CheckBox>();
         foreach (var e in events)
@@ -112,7 +126,8 @@ internal sealed class EventActionsEditor : StackPanel
             body.Children.Add(box);
             choices.Add(box);
         }
-        body.Children.Add(Ui.Title(T("Example","Пример вызова")));
+        var exampleTitle = Ui.Title(T("Example","Пример вызова"));
+        body.Children.Add(exampleTitle);
         var preview = Ui.Detail("");
         preview.FontFamily = new FontFamily("Consolas");
         void Preview() => preview.Text = Example(string.IsNullOrWhiteSpace(path.Text) ? @"C:\path\to\script.cmd" : path.Text.Trim());
@@ -130,10 +145,20 @@ internal sealed class EventActionsEditor : StackPanel
         body.Children.Add(cancel);
         var apply = Ui.Button(T("Save","Сохранить"), () =>
         {
-            if (Replace(previous, new EventActionSettings { Name = name.Text.Trim(), Script = path.Text.Trim(),
+            if (Replace(previous, new EventActionSettings { Name = name.Text.Trim(), Webhook = Hook(), Script = Hook() is null ? path.Text.Trim() : "",
                 Events = choices.Where(b => b.IsChecked == true).Select(b => (string)b.Tag).ToList(), Enabled = enabled.IsChecked == true })) dialog.Close();
         }, accent: true);
-        void Validate() => apply.IsEnabled = !string.IsNullOrWhiteSpace(name.Text) && !string.IsNullOrWhiteSpace(path.Text) && choices.Any(b => b.IsChecked == true);
+        void Validate()
+        {
+            var hook = Hook();
+            hookPanel.Visibility = hook is null ? Visibility.Collapsed : Visibility.Visible;
+            pathField.Visibility = scriptTitle.Visibility = exampleTitle.Visibility = preview.Visibility =
+                hook is null ? Visibility.Visible : Visibility.Collapsed;
+            apply.IsEnabled = !string.IsNullOrWhiteSpace(name.Text) &&
+                (hook is null ? !string.IsNullOrWhiteSpace(path.Text) : hook.Endpoint is not null) && choices.Any(b => b.IsChecked == true);
+        }
+        type.SelectionChanged += (_, _) => Validate();
+        url.TextChanged += (_, _) => Validate();
         name.TextChanged += (_, _) => Validate();
         path.TextChanged += (_, _) => Validate();
         foreach (var box in choices) box.Click += (_, _) => Validate();

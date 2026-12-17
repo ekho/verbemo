@@ -148,6 +148,7 @@ final class EventActionsControl: NSControl {
 }
 
 private struct ActionEditor: View {
+    @State private var newHook = Webhook()
     @State var draft: EventAction
     let isNew: Bool
     let example: (String) -> String
@@ -159,7 +160,18 @@ private struct ActionEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(isNew ? localised("New action", "Новое действие") : localised("Edit action", "Редактирование действия")).font(.title2)
             TextField(localised("Name", "Название"), text: $draft.name)
-            TextField(localised("Script path", "Путь к скрипту"), text: $draft.script)
+            Picker(localised("Type", "Тип"), selection: Binding(get: { draft.webhook != nil }, set: {
+                draft.webhook = $0 ? newHook : nil
+            })) {
+                Text(localised("Script", "Скрипт")).tag(false)
+                Text(localised("Webhook", "Вебхук")).tag(true)
+            }.pickerStyle(.segmented).disabled(!isNew)
+            if let hook = Binding($draft.webhook) {
+                TextField("URL", text: hook.url)
+                Text(localised("Pending deliveries will use this URL.", "Ожидающие отправки уйдут на этот адрес.")).font(.caption)
+            } else {
+                TextField(localised("Script path", "Путь к скрипту"), text: $draft.script)
+            }
             Text(localised("Run on events", "Вызывать при событиях")).font(.headline)
             VStack(alignment: .leading, spacing: 9) {
                 ForEach(MeetingEvent.allCases, id: \.self) { event in
@@ -174,18 +186,20 @@ private struct ActionEditor: View {
             .toggleStyle(.checkbox)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+            if draft.webhook == nil {
             Text(localised("Example invocation", "Пример вызова")).font(.headline)
             Text(example(draft.script.isEmpty ? localised("<script path>", "<путь к скрипту>") : draft.script))
                 .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            }
             Toggle(draft.enabled ? localised("Action enabled", "Действие включено") : localised("Action disabled", "Действие выключено"),
                    isOn: $draft.enabled).toggleStyle(.switch)
             HStack {
                 if !isNew { Button(localised("Delete action…", "Удалить действие…"), role: .destructive, action: remove) }
                 Spacer()
                 Button(localised("Cancel", "Отмена"), action: cancel).keyboardShortcut(.cancelAction)
-                Button(localised("Save", "Сохранить")) { save(draft) }.keyboardShortcut(.defaultAction)
+                Button(localised("Save", "Сохранить")) { if draft.webhook != nil { draft.script = "" }; save(draft) }.keyboardShortcut(.defaultAction)
                     .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              draft.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.events.isEmpty)
+                              (draft.webhook.map { $0.endpoint == nil } ?? draft.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.events.isEmpty)
             }
         }.padding(20).frame(minWidth: 410, idealWidth: 490)
     }
