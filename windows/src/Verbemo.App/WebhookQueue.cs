@@ -78,7 +78,8 @@ internal sealed class WebhookQueue
             {
                 Directory.CreateDirectory(queue.root);
                 File.WriteAllText(queue.FileFor(item.Id, ".body"), body, new UTF8Encoding(false));
-                queue.Save(item);
+                try { queue.Save(item); }
+                catch { File.Delete(queue.FileFor(item.Id, ".body")); throw; }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
@@ -151,7 +152,7 @@ internal sealed class WebhookQueue
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
                 if (DateTimeOffset.UtcNow >= cleanup) { Purge(); cleanup = DateTimeOffset.UtcNow.AddMinutes(1); }
-                foreach (var item in History().Where(row => row.State == "waiting" && row.Next <= DateTimeOffset.UtcNow))
+                foreach (var item in History().Reverse().Where(row => row.State == "waiting" && row.Next <= DateTimeOffset.UtcNow))
                 {
                     token.ThrowIfCancellationRequested();
                     await Attempt(item).ConfigureAwait(false);

@@ -391,7 +391,7 @@ final class ActivityStatusBar: NSStackView {
     func updateWork(_ operations: [ProcessingOperations.Snapshot], title: @escaping (URL) -> String) {
         work = ActivityWork(operations)
         jobTitle = title
-        let deliveries = WebhookQueue.shared.history.filter { $0.state == .waiting }
+        let deliveries = WebhookQueue.shared.pending
         let running = work.running + deliveries.filter(\.running).count
         let waiting = work.waiting + deliveries.filter { !$0.running }.count
         queue.title = "\(running) · \(waiting)"

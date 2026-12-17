@@ -48,7 +48,7 @@ struct WebhookHistory: View {
                             .disabled(action?.enabled != true)
                         if row.state == .waiting { Button(localised("Cancel", "Отменить")) { change(row, cancel: true) } }
                     }.buttonStyle(.bordered).disabled(row.running)
-                }.padding(.vertical, 6)
+                }.padding(.vertical, 6).accessibilityElement(children: .contain)
             }.overlay { if visible.isEmpty { Text(localised("No deliveries", "Нет отправок")) } }
             if error { Text(localised("Could not save changes", "Не удалось сохранить изменения")) }
             HStack {
@@ -58,7 +58,7 @@ struct WebhookHistory: View {
                     catch { self.error = true }
                 }
             }
-            Button(localised("Close", "Закрыть"), action: close).keyboardShortcut(.cancelAction)
+            HStack { Spacer(); Button(localised("Close", "Закрыть"), action: close).keyboardShortcut(.cancelAction) }
         }.padding().frame(width: 520, height: 490).task {
             while !Task.isCancelled {
                 rows = queue.history

@@ -28,7 +28,7 @@ struct WebhookDelivery: Codable, Sendable, Identifiable, Equatable {
 }
 
 final class WebhookQueue: Sendable {
-    static let shared = WebhookQueue(root: Home.current.configDirectory.appendingPathComponent("webhooks"))
+    static let shared = WebhookQueue(root: Home.process.configDirectory.appendingPathComponent("webhooks"))
     private let root: URL
     private let rows: OSAllocatedUnfairLock<[UUID: WebhookDelivery]>
 
@@ -62,6 +62,10 @@ final class WebhookQueue: Sendable {
             catch { try? FileManager.default.removeItem(at: path(row.id, "body")); throw error }
             items[row.id] = row
         }
+    }
+
+    var pending: [WebhookDelivery] {
+        rows.withLock { $0.values.filter { $0.state == .waiting } }.sorted { $0.created < $1.created }
     }
 
     var history: [WebhookDelivery] { rows.withLock { Array($0.values) }.sorted { $0.created > $1.created } }
@@ -112,10 +116,9 @@ final class WebhookQueue: Sendable {
             while !Task.isCancelled {
                 let now = Date()
                 if now >= cleanup { purge(now: now); cleanup = now.addingTimeInterval(60) }
-                let due = rows.withLock { items in
-                    items.values.filter { $0.state == .waiting && !$0.running && $0.next <= now }.map(\.id)
+                for row in pending where row.next <= now {
+                    await attempt(row.id, now: Date())
                 }
-                for id in due { await attempt(id, now: Date()) }
                 try? await Task.sleep(for: .seconds(1))
             }
         }

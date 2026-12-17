@@ -104,3 +104,45 @@ extension WebhookTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["days"])
     }
 }
+
+extension WebhookTests {
+    @Test func pausedRemovedAndExpired() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = WebhookQueue(root: dir)
+        let now = Date()
+        let hook = Webhook(url: "https://example.invalid")
+        var action = EventAction(name: "same", script: "", events: ["meeting.created"], enabled: false, webhook: hook)
+        let row = WebhookDelivery(id: UUID(), handler: hook.id, meeting: dir.path, event: "meeting.created", created: now, next: now)
+        try queue.enqueue(row, body: Data())
+        await queue.attempt(row.id, now: now, actions: [action]) { _, _ in Issue.record("Disabled"); return 200 }
+        #expect(queue.history.first == row)
+        action.enabled = true
+        action.webhook = Webhook(url: "https://example.invalid")
+        await queue.attempt(row.id, now: now, actions: [action]) { _, _ in Issue.record("Reused name"); return 200 }
+        #expect(queue.history.first?.state == .failed)
+        action.webhook = hook
+        try queue.change(row.id, cancel: false)
+        await queue.attempt(row.id, now: now.addingTimeInterval(90000), actions: [action]) { _, _ in 204 }
+        #expect(queue.history.first?.state == .delivered)
+    }
+}
+
+extension WebhookTests {
+    @Test func retryPolicy() {
+        let now = Date()
+        var row = WebhookDelivery(id: UUID(), handler: UUID(), meeting: "demo", event: "meeting.created", created: now, next: now)
+        for (code, seconds) in [(0, 10), (408, 60), (429, 300), (500, 1800), (503, 3600)] {
+            row.attempts += 1
+            row.finish(code, at: now)
+            #expect(row.state == .waiting && row.next == now.addingTimeInterval(Double(seconds)))
+        }
+        row.finish(503, at: now.addingTimeInterval(86400))
+        #expect(row.state == .failed)
+        for code in [302, 400, 401, 403, 404] {
+            row.state = .waiting
+            row.finish(code, at: now)
+            #expect(row.state == .failed)
+        }
+    }
+}

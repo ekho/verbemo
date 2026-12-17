@@ -69,7 +69,7 @@ internal static class WebhookClient
         if (!ValidAuth(hook)) throw new InvalidOperationException();
         if (hook.Auth != "none")
         {
-            secret ??= hook.Credential is Guid id ? new SecretStore().Get(Key(id)) : null;
+            secret ??= hook.Credential is Guid id ? new SecretStore(MCP.McpProfile.Current().CredentialPrefix).Get(Key(id)) : null;
             if (string.IsNullOrEmpty(secret) || secret.IndexOfAny(['\r', '\n']) >= 0) throw new InvalidOperationException();
             var basic = hook.Auth == "basic";
             request.Headers.Add(basic ? "Authorization" : hook.Field, basic

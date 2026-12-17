@@ -116,7 +116,7 @@ final class ActivityQueuePopover: NSObject, NSPopoverDelegate {
 
     func update(_ work: ActivityWork, title: (URL) -> String) {
         let next = work.jobs.map { Job(run: $0, title: $0.session.map(title) ?? localised("Import", "Импорт")) }
-        let pending = WebhookQueue.shared.history.filter { $0.state == .waiting }
+        let pending = WebhookQueue.shared.pending
         guard next != jobs || pending != deliveries else { return }
         deliveries = pending
         jobs = next

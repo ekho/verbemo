@@ -50,7 +50,7 @@ internal sealed class EventActionsEditor : StackPanel
             var row = new StackPanel { Orientation = Orientation.Horizontal };
             var title = string.Join(" · ", events.Where(e => action.Events.Contains(e.Code)).Select(e => e.Title));
             var edit = Ui.Button(action.Name, () => Edit(action));
-            edit.Content = new TextBlock { Text = action.Name + Environment.NewLine + title, TextWrapping = TextWrapping.Wrap, MaxWidth = 280 };
+            edit.Content = new TextBlock { Text = action.Name + Environment.NewLine + (action.Webhook is null ? T("Script", "Скрипт") : T("Webhook", "Вебхук")) + " · " + title, TextWrapping = TextWrapping.Wrap, MaxWidth = 280 };
             row.Children.Add(edit);
             var toggle = Ui.Switch(action.Name);
             toggle.IsChecked = action.Enabled;
@@ -79,7 +79,7 @@ internal sealed class EventActionsEditor : StackPanel
         var unused = saved ? previous?.Webhook?.Credential : next?.Webhook?.Credential;
         if (unused is Guid id && previous?.Webhook?.Credential != next?.Webhook?.Credential)
         {
-            try { new SecretStore().Set(WebhookClient.Key(id), null); }
+            try { new SecretStore(MCP.McpProfile.Current().CredentialPrefix).Set(WebhookClient.Key(id), null); }
             catch (System.ComponentModel.Win32Exception) { MessageBox.Show(T("Could not remove the old credential.", "Не удалось удалить прежний секрет.")); }
         }
         return saved;
@@ -117,7 +117,7 @@ internal sealed class EventActionsEditor : StackPanel
         body.Children.Add(pathField);
         var hookPanel = new StackPanel();
         body.Children.Add(hookPanel);
-        var (urlField, url) = Ui.Field("URL");
+        var (urlField, url) = Ui.Field("https://…");
         AutomationProperties.SetName(url, "URL");
         url.Text = previous?.Webhook?.Url ?? "";
         hookPanel.Children.Add(urlField);
@@ -202,7 +202,7 @@ internal sealed class EventActionsEditor : StackPanel
             if (hook is { Auth: not "none" } && secret.Password.Length > 0)
             {
                 var key = Guid.NewGuid();
-                try { new SecretStore().Set(WebhookClient.Key(key), secret.Password); }
+                try { new SecretStore(MCP.McpProfile.Current().CredentialPrefix).Set(WebhookClient.Key(key), secret.Password); }
                 catch (System.ComponentModel.Win32Exception) { MessageBox.Show(dialog, T("Cannot save secret", "Не удалось сохранить секрет")); return; }
                 hook = hook with { Credential = key };
             }
