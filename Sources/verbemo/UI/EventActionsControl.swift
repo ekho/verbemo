@@ -204,7 +204,12 @@ private struct ActionEditor: View {
                         Text(localised("Script", "Скрипт")).tag(false)
                         Text(localised("Webhook", "Вебхук")).tag(true)
                     }.pickerStyle(.segmented).disabled(!isNew)
-                    if let hook = Binding($draft.webhook) {
+                    if let current = draft.webhook {
+                        // SwiftUI can still read or write outgoing fields after switching to Script.
+                        let hook = Binding(
+                            get: { draft.webhook ?? current },
+                            set: { if draft.webhook != nil { draft.webhook = $0 } }
+                        )
                         TextField("URL", text: hook.url)
                         if !hook.url.wrappedValue.isEmpty && hook.wrappedValue.endpoint == nil {
                             Text(localised("Use HTTPS or a local loopback URL.", "Укажите HTTPS-адрес или локальный адрес loopback.")).font(.caption)

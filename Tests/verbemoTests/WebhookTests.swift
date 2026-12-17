@@ -150,7 +150,7 @@ extension WebhookTests {
 
 @Suite(.serialized) @MainActor
 struct WebhookAppearanceTests {
-    @Test(.freshHome) func actionSheetUsesJournalPaper() throws {
+    @Test(.freshHome) func actionSheetSwitchesTypeInBothThemes() throws {
         let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 600),
                             styleMask: [.titled], backing: .buffered, defer: false)
         let appearance = AppearanceController(window: host)
@@ -169,6 +169,17 @@ struct WebhookAppearanceTests {
             Config.update(path: ["interface_theme"], value: theme)
             #expect(sheet.backgroundColor == JournalStyle.paper)
             #expect(sheet.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == (theme == "light" ? .aqua : .darkAqua))
+
+            let content = try #require(sheet.contentView)
+            content.layoutSubtreeIfNeeded()
+            for segment in [1, 0, 1, 0] {
+                let picker = try #require(content.allDescendants.compactMap { $0 as? NSSegmentedControl }.first)
+                picker.selectedSegment = segment
+                try #require(picker.sendAction(picker.action, to: picker.target))
+                content.layoutSubtreeIfNeeded()
+                let fields = content.allDescendants.compactMap { $0 as? NSTextField }
+                #expect(fields.contains { $0.placeholderString == "URL" } == (segment == 1))
+            }
         }
     }
 }
