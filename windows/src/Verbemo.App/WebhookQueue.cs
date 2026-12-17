@@ -9,13 +9,13 @@ using Verbemo.Core.Configuration;
 namespace Verbemo.App;
 
 internal sealed record WebhookDelivery(Guid Id, Guid Handler, string Meeting, string Event, DateTimeOffset Created,
-    DateTimeOffset Next, int Attempts = 0, string Result = "", string State = "waiting")
+    DateTimeOffset Next, int Attempts = 0, string Result = "", string State = "waiting", bool Manual = false)
 {
     internal WebhookDelivery Finish(int code, DateTimeOffset now)
     {
         var next = now.AddSeconds(new[] { 10, 60, 300, 1800, 3600 }[Math.Min(Attempts, 4)]);
         var retry = (code is 0 or 408 or 429 or >= 500) && next <= Created.AddHours(24);
-        return this with { Next = next, Attempts = Attempts + 1,
+        return this with { Manual = false, Next = next, Attempts = Attempts + 1,
             Result = code > 0 ? $"HTTP {code}" : code == 0 ? "Network" : "Configuration",
             State = code is >= 200 and < 300 ? "delivered" : retry ? "waiting" : "failed" };
     }
@@ -90,6 +90,19 @@ internal sealed class WebhookQueue
         lock (rows) return rows.Values.OrderByDescending(row => row.Created).ToArray();
     }
 
+    internal bool IsActive(Guid id) { lock (rows) return active.Contains(id); }
+
+    internal bool Change(Guid id, bool cancel)
+    {
+        lock (rows)
+        {
+            if (active.Contains(id) || !rows.TryGetValue(id, out var item)) return false;
+            try { Save(item with { State = cancel ? "cancelled" : "waiting", Manual = !cancel, Next = DateTimeOffset.UtcNow }); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+            return true;
+        }
+    }
+
     internal async Task Run(CancellationToken token)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
@@ -116,7 +129,7 @@ internal sealed class WebhookQueue
         try
         {
             var result = item with { State = "failed", Result = "Expired" };
-            if (DateTimeOffset.UtcNow <= item.Created.AddHours(24))
+            if (item.Manual || DateTimeOffset.UtcNow <= item.Created.AddHours(24))
             {
                 int code;
                 try

@@ -37,6 +37,7 @@ final class ActivityQueuePopover: NSObject, NSPopoverDelegate {
     private weak var anchor: NSButton?
     private lazy var scroll = SetupLayout.scroller(around: rows)
     private lazy var scrollHeight = scroll.heightAnchor.constraint(equalToConstant: 42)
+    private var deliveries: [WebhookDelivery] = []
     private var jobs: [Job] = []
     private var displayedRows: [UUID: Row] = [:]
     private var confirming: UUID?
@@ -115,7 +116,9 @@ final class ActivityQueuePopover: NSObject, NSPopoverDelegate {
 
     func update(_ work: ActivityWork, title: (URL) -> String) {
         let next = work.jobs.map { Job(run: $0, title: $0.session.map(title) ?? localised("Import", "Импорт")) }
-        guard next != jobs else { return }
+        let pending = WebhookQueue.shared.history.filter { $0.state == .waiting }
+        guard next != jobs || pending != deliveries else { return }
+        deliveries = pending
         jobs = next
         if !jobs.contains(where: { $0.run.id == confirming && $0.run.state == .running }) { confirming = nil }
         if popover.isShown { render() }
@@ -154,8 +157,10 @@ final class ActivityQueuePopover: NSObject, NSPopoverDelegate {
         let origin = scroll.contentView.bounds.origin
         let running = jobs.filter { $0.run.state != .waiting }
         let waiting = jobs.filter { $0.run.state == .waiting }
-        counts.stringValue = localised("Running \(running.count) · Waiting \(waiting.count)",
-                                       "В работе \(running.count) · Ожидают \(waiting.count)")
+        let activeCount = running.count + deliveries.filter(\.running).count
+        let waitingCount = waiting.count + deliveries.filter { !$0.running }.count
+        counts.stringValue = localised("Running \(activeCount) · Waiting \(waitingCount)",
+                                       "В работе \(activeCount) · Ожидают \(waitingCount)")
         let ids = Set(jobs.map { $0.run.id })
         displayedRows = displayedRows.filter { ids.contains($0.key) }
         var content: [NSView] = []
@@ -166,6 +171,10 @@ final class ActivityQueuePopover: NSObject, NSPopoverDelegate {
                 content.append(row.view)
                 content.append(row.divider)
             }
+        }
+        for delivery in deliveries {
+            let state = delivery.running ? localised("Sending", "Отправка") : localised("Waiting", "Ожидание")
+            content.append(NSTextField(wrappingLabelWithString: "Webhook · " + state + " · " + delivery.event + " · " + (delivery.meeting as NSString).lastPathComponent))
         }
         updateRows(content.isEmpty ? [empty] : content)
         scrollHeight.constant = min(264, max(42, rows.fittingSize.height))

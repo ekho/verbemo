@@ -391,16 +391,19 @@ final class ActivityStatusBar: NSStackView {
     func updateWork(_ operations: [ProcessingOperations.Snapshot], title: @escaping (URL) -> String) {
         work = ActivityWork(operations)
         jobTitle = title
-        queue.title = "\(work.running) · \(work.waiting)"
+        let deliveries = WebhookQueue.shared.history.filter { $0.state == .waiting }
+        let running = work.running + deliveries.filter(\.running).count
+        let waiting = work.waiting + deliveries.filter { !$0.running }.count
+        queue.title = "\(running) · \(waiting)"
         queue.image = NSImage(systemSymbolName: "list.bullet", accessibilityDescription: nil)
         queue.imagePosition = .imageLeading
-        queue.contentTintColor = work.running > 0 ? .systemBlue : JournalStyle.muted
-        queue.setAccessibilityLabel(localised("Running: \(work.running). Waiting: \(work.waiting). Open task queue.",
-            "Выполняется: \(work.running). Ожидают: \(work.waiting). Открыть очередь задач."))
-        queue.toolTip = ([localised("Running: \(work.running) · Waiting: \(work.waiting)",
-                                    "Выполняется: \(work.running) · Ожидают: \(work.waiting)")] + work.jobs.map { ($0.session.map(title) ?? localised("Import", "Импорт")) + " · " + ActivityWork.stage($0) }).joined(separator: "\n")
+        queue.contentTintColor = running > 0 ? .systemBlue : JournalStyle.muted
+        queue.setAccessibilityLabel(localised("Running: \(running). Waiting: \(waiting). Open task queue.",
+            "Выполняется: \(running). Ожидают: \(waiting). Открыть очередь задач."))
+        queue.toolTip = ([localised("Running: \(running) · Waiting: \(waiting)",
+                                    "Выполняется: \(running) · Ожидают: \(waiting)")] + work.jobs.map { ($0.session.map(title) ?? localised("Import", "Импорт")) + " · " + ActivityWork.stage($0) }).joined(separator: "\n")
         spinner.toolTip = queue.toolTip
-        if work.running > 0 { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        if running > 0 { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         queuePopover.update(work, title: title)
         refreshJob()
     }

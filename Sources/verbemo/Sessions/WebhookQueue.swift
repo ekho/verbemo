@@ -9,6 +9,7 @@ struct WebhookDelivery: Codable, Sendable, Identifiable, Equatable {
     let event: String
     let created: Date
     var next: Date
+    var manual = false
     var attempts = 0
     var result = ""
     var state = State.waiting
@@ -65,6 +66,17 @@ final class WebhookQueue: Sendable {
 
     var history: [WebhookDelivery] { rows.withLock { Array($0.values) }.sorted { $0.created > $1.created } }
 
+    func change(_ id: UUID, cancel: Bool) throws {
+        try rows.withLock { items in
+            guard var item = items[id], !item.running else { return }
+            item.state = cancel ? .cancelled : .waiting
+            item.manual = !cancel
+            item.next = Date()
+            try write(item)
+            items[id] = item
+        }
+    }
+
     func start() {
         Task(priority: .utility) {
             while !Task.isCancelled {
@@ -82,7 +94,7 @@ final class WebhookQueue: Sendable {
                  send: @Sendable (Webhook, Data) async throws -> Int = { try await $0.post($1).0 }) async {
         let claimed = rows.withLock { items -> WebhookDelivery? in
             guard var item = items[id], !item.running, item.state == .waiting, item.next <= now else { return nil }
-            if now.timeIntervalSince(item.created) > 86400 {
+            if !item.manual && now.timeIntervalSince(item.created) > 86400 {
                 item.state = .failed
                 item.result = "Expired"
                 items[id] = item
@@ -99,6 +111,7 @@ final class WebhookQueue: Sendable {
             rows.withLock { $0[id]?.running = false }
             return
         }
+        row.manual = false
         row.attempts += 1
         let code: Int
         do {
@@ -109,7 +122,7 @@ final class WebhookQueue: Sendable {
             code = 0
         } catch { code = -1 }
         row.finish(code, at: max(now, Date()))
-        rows.withLock { items in
+        rows.withLock { [row] items in
             guard items[id]?.running == true else { return }
             items[id] = row
             do { try write(row) }
