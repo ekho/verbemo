@@ -62,10 +62,12 @@ final class EventActionsControl: NSControl {
         for (index, action) in actions.enumerated() {
             let edit = NSButton(title: action.name, target: self, action: #selector(openEditor(_:)))
             edit.isBordered = false
+            edit.contentTintColor = JournalStyle.ink
             edit.alignment = .left
             edit.tag = index
-            let detail = NSTextField(wrappingLabelWithString: action.events.map { MeetingEvent(rawValue: $0)?.title ?? $0 }.joined(separator: " · "))
-            detail.textColor = .secondaryLabelColor
+            let kind = action.webhook == nil ? localised("Script", "Скрипт") : localised("Webhook", "Вебхук")
+            let detail = NSTextField(wrappingLabelWithString: kind + " · " + action.events.map { MeetingEvent(rawValue: $0)?.title ?? $0 }.joined(separator: " · "))
+            detail.textColor = JournalStyle.muted
             detail.font = .systemFont(ofSize: 11)
             let words = NSStackView(views: [edit, detail])
             words.orientation = .vertical
@@ -120,7 +122,10 @@ final class EventActionsControl: NSControl {
             guard response == .alertSecondButtonReturn else { return }
             var updated = actions
             updated.remove(at: index)
-            if self.persist(updated, replacing: actions) { self.closeEditor() }
+            if self.persist(updated, replacing: actions) {
+                WebhookSecrets.remove(actions[index].webhook?.credential)
+                self.closeEditor()
+            }
         }
     }
 
@@ -139,54 +144,149 @@ final class EventActionsControl: NSControl {
         }, save: { draft in
             var updated = actions
             if isNew { updated.append(draft) } else { updated[index] = draft }
-            if self.persist(updated, replacing: actions) { self.closeEditor() }
+            let saved = self.persist(updated, replacing: actions)
+            if initial.webhook?.credential != draft.webhook?.credential {
+                WebhookSecrets.remove(saved ? initial.webhook?.credential : draft.webhook?.credential)
+            }
+            if saved { self.closeEditor() }
+            return saved
         })
         let window = NSWindow(contentViewController: NSHostingController(rootView: editor))
+        window.backgroundColor = JournalStyle.paper
         sheet = window
         parent.beginSheet(window)
     }
 }
 
+extension View {
+    @MainActor
+    func eventActionSurface() -> some View {
+        self.background(Color(nsColor: JournalStyle.paper))
+            .foregroundStyle(Color(nsColor: JournalStyle.ink))
+            .tint(Color(nsColor: JournalStyle.accent))
+    }
+}
+
 private struct ActionEditor: View {
+    @State private var secret = ""
+    @State private var testing = false
+    @State private var status = ""
+    @State private var newHook = Webhook()
     @State var draft: EventAction
     let isNew: Bool
     let example: (String) -> String
     let cancel: () -> Void
     let remove: () -> Void
-    let save: (EventAction) -> Void
+    let save: (EventAction) -> Bool
+
+    private func persist() {
+        var action = draft
+        if let hook = draft.webhook {
+            action.script = ""
+            if hook.auth == "none" { action.webhook?.credential = nil }
+            else if !secret.isEmpty {
+                do { action.webhook?.credential = try WebhookSecrets.store(secret) }
+                catch { status = localised("Keychain unavailable", "Связка ключей недоступна"); return }
+            }
+        }
+        if !save(action) { status = localised("Could not save", "Не удалось сохранить") }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(isNew ? localised("New action", "Новое действие") : localised("Edit action", "Редактирование действия")).font(.title2)
-            TextField(localised("Name", "Название"), text: $draft.name)
-            TextField(localised("Script path", "Путь к скрипту"), text: $draft.script)
-            Text(localised("Run on events", "Вызывать при событиях")).font(.headline)
-            VStack(alignment: .leading, spacing: 9) {
-                ForEach(MeetingEvent.allCases, id: \.self) { event in
-                    Toggle(isOn: Binding(get: { draft.events.contains(event.rawValue) }, set: { selected in
-                        draft.events.removeAll { $0 == event.rawValue }
-                        if selected { draft.events.append(event.rawValue) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField(localised("Name", "Название"), text: $draft.name)
+                    Picker(localised("Type", "Тип"), selection: Binding(get: { draft.webhook != nil }, set: {
+                        draft.webhook = $0 ? newHook : nil
                     })) {
-                        Text(event.title) + Text("  " + event.rawValue).font(.system(.caption, design: .monospaced))
+                        Text(localised("Script", "Скрипт")).tag(false)
+                        Text(localised("Webhook", "Вебхук")).tag(true)
+                    }.pickerStyle(.segmented).disabled(!isNew)
+                    if let hook = Binding($draft.webhook) {
+                        TextField("URL", text: hook.url)
+                        if !hook.url.wrappedValue.isEmpty && hook.wrappedValue.endpoint == nil {
+                            Text(localised("Use HTTPS or a local loopback URL.", "Укажите HTTPS-адрес или локальный адрес loopback.")).font(.caption)
+                        }
+                        Picker(localised("Authentication", "Авторизация"), selection: hook.auth) {
+                            Text(localised("None", "Нет")).tag("none")
+                            Text("Header Auth").tag("header")
+                            Text("Basic Auth").tag("basic")
+                        }.onChange(of: hook.auth.wrappedValue) { _, mode in
+                            secret = ""
+                            draft.webhook?.credential = nil
+                            draft.webhook?.field = mode == "header" ? "Authorization" : ""
+                        }
+                        if hook.auth.wrappedValue != "none" {
+                            TextField(hook.auth.wrappedValue == "header" ? localised("Header", "Заголовок") : localised("Username", "Логин"), text: hook.field)
+                            SecureField(hook.credential.wrappedValue == nil ? localised("Secret", "Секрет") : localised("Leave blank to keep secret", "Оставьте пустым, чтобы сохранить секрет"), text: $secret)
+                        }
+                        Text(localised("Include in webhook", "Отправляемые данные")).font(.headline)
+                        LazyVGrid(columns: [.init(.flexible(), alignment: .leading), .init(.flexible(), alignment: .leading)], alignment: .leading) {
+                            Toggle(localised("Metadata", "Метаданные"), isOn: hook.metadata)
+                            Toggle(localised("Transcript", "Расшифровка"), isOn: hook.transcript)
+                            Toggle(localised("Summary", "Сводка"), isOn: hook.summary)
+                            Toggle(localised("Speakers", "Говорящие"), isOn: hook.speakers)
+                        }.toggleStyle(.checkbox)
+                        Text(localised("Pending deliveries will use this URL.", "Ожидающие отправки уйдут на этот адрес.")).font(.caption)
+                    } else {
+                        TextField(localised("Script path", "Путь к скрипту"), text: $draft.script)
                     }
-                }
+                    Text(localised("Run on events", "Вызывать при событиях")).font(.headline)
+                    VStack(alignment: .leading, spacing: 9) {
+                        ForEach(MeetingEvent.allCases, id: \.self) { event in
+                            Toggle(isOn: Binding(get: { draft.events.contains(event.rawValue) }, set: { selected in
+                                draft.events.removeAll { $0 == event.rawValue }
+                                if selected { draft.events.append(event.rawValue) }
+                            })) {
+                                Text(event.title) + Text("  " + event.rawValue).font(.system(.caption, design: .monospaced))
+                            }
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if draft.webhook == nil {
+                        Text(localised("Example invocation", "Пример вызова")).font(.headline)
+                        Text(example(draft.script.isEmpty ? localised("<script path>", "<путь к скрипту>") : draft.script))
+                            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    }
+                    Toggle(draft.enabled ? localised("Action enabled", "Действие включено") : localised("Action disabled", "Действие выключено"),
+                           isOn: $draft.enabled).toggleStyle(.switch)
+                    if let hook = draft.webhook {
+                        Button(localised("Test webhook", "Проверить вебхук")) {
+                            let event = draft.events.first ?? "meeting.created"
+                            let value = secret.isEmpty ? nil : secret
+                            testing = true
+                            status = ""
+                            Task {
+                                defer { testing = false }
+                                let start = Date()
+                                do {
+                                    let path = URL(fileURLWithPath: "/")
+                                    let body = try hook.snapshot(event, UUID(), UUID(), start, path, path, test: true)
+                                    let (code, response) = try await hook.post(body, secret: value, preview: true)
+                                    status = "HTTP \(code) · \(Int(Date().timeIntervalSince(start) * 1000)) ms\n" + response
+                                } catch { status = localised("Check URL, network and credentials", "Проверьте URL, сеть и авторизацию") }
+                            }
+                        }.disabled(testing || hook.endpoint == nil || !hook.validAuth)
+                    }
+                }.padding(4)
+            }.frame(height: min(590, (NSScreen.main?.visibleFrame.height ?? 760) - 180) - (status.isEmpty ? 0 : 72))
+            if !status.isEmpty {
+                ScrollView { Text(status).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    .padding(8).frame(height: 60)
+                    .background(Color(nsColor: JournalStyle.inset), in: RoundedRectangle(cornerRadius: 6))
             }
-            .toggleStyle(.checkbox)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(localised("Example invocation", "Пример вызова")).font(.headline)
-            Text(example(draft.script.isEmpty ? localised("<script path>", "<путь к скрипту>") : draft.script))
-                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-            Toggle(draft.enabled ? localised("Action enabled", "Действие включено") : localised("Action disabled", "Действие выключено"),
-                   isOn: $draft.enabled).toggleStyle(.switch)
             HStack {
                 if !isNew { Button(localised("Delete action…", "Удалить действие…"), role: .destructive, action: remove) }
                 Spacer()
                 Button(localised("Cancel", "Отмена"), action: cancel).keyboardShortcut(.cancelAction)
-                Button(localised("Save", "Сохранить")) { save(draft) }.keyboardShortcut(.defaultAction)
+                Button(localised("Save", "Сохранить")) { persist() }.keyboardShortcut(.defaultAction)
                     .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              draft.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.events.isEmpty)
+                              (draft.webhook.map { $0.endpoint == nil || !$0.validAuth || ($0.auth != "none" && $0.credential == nil && secret.isEmpty) } ?? draft.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.events.isEmpty)
             }
-        }.padding(20).frame(minWidth: 410, idealWidth: 490)
+        }.padding(20).frame(width: 490).eventActionSurface()
     }
 }

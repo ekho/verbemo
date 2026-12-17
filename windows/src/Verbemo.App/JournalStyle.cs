@@ -7,6 +7,13 @@ namespace Verbemo.App;
 
 internal static class JournalStyle
 {
+    internal static void ApplyDialog(Window dialog, string theme)
+    {
+        Apply(dialog, theme);
+        dialog.SetResourceReference(Control.BackgroundProperty, "JournalPaper");
+        dialog.SetResourceReference(Control.ForegroundProperty, "JournalInk");
+    }
+
     internal static void Apply(FrameworkElement root, string theme)
     {
         var dark = theme == "dark" || theme != "light" && Registry.GetValue(

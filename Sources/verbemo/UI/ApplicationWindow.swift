@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// The only ordinary application window. Runtime work outlives its content.
 @MainActor
@@ -16,6 +17,17 @@ final class ApplicationWindow: NSObject, NSWindowDelegate {
     let activityBar: ActivityStatusBar
     private let toolbar = NSStackView()
     private let title = NSButton()
+    private lazy var deliveries = NSButton(title: localised("Webhooks", "Вебхуки"), target: self, action: #selector(openDeliveries))
+
+    @objc private func openDeliveries() {
+        let sheet = NSWindow()
+        sheet.backgroundColor = JournalStyle.paper
+        sheet.contentViewController = NSHostingController(rootView: WebhookHistory { [weak sheet] in
+            if let sheet { sheet.sheetParent?.endSheet(sheet) }
+        })
+        panel.beginSheet(sheet)
+    }
+
     private let heading = NSTextField(labelWithString: "")
     private let contentHost = NSView()
     private let settingsNavigation = JournalSettingsNavigation()
@@ -182,7 +194,7 @@ final class ApplicationWindow: NSObject, NSWindowDelegate {
         primaryRecord.bezelColor = StudioStyle.accent
         primaryRecord.contentTintColor = StudioStyle.paper
         primaryActions.spacing = 8
-        toolbar.setViews([libraryToggle, title, heading, spacer, primaryActions], in: .center)
+        toolbar.setViews([libraryToggle, title, heading, deliveries, spacer, primaryActions], in: .center)
         toolbar.spacing = 8
         toolbar.edgeInsets = NSEdgeInsets(top: 8, left: 24, bottom: 8, right: 24)
         toolbar.heightAnchor.constraint(equalToConstant: 48).isActive = true
@@ -432,6 +444,8 @@ final class ApplicationWindow: NSObject, NSWindowDelegate {
         title.setAccessibilityLabel(destination.isMeetings ? localised("All meetings", "Все встречи") : title.title)
         primarySettings.state = destination.isMeetings ? .off : .on
         heading.stringValue = "/  " + (destination.isMeetings ? destination.title : localised("Settings", "Настройки"))
+        deliveries.contentTintColor = JournalStyle.accent
+        deliveries.isHidden = destination != .processing
         heading.isHidden = destination.isMeetings ? destination == .allMeetings : !(settingsOverview && compactSettings)
     }
     func presentSetup(_ setup: SetupPage) {

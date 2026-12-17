@@ -431,10 +431,10 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
             }
             catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
             {
-                EventActions.Notify(actionSettings(), "processing.failed", root);
+                EventActions.Notify(actionSettings(), "processing.failed", root, directory);
                 throw;
             }
-            EventActions.Notify(actionSettings(), "summary.ready", root);
+            EventActions.Notify(actionSettings(), "summary.ready", root, directory);
             foreach (var marker in new[] { "summary.failed", "summary.deferred", "summary.off" }) File.Delete(Path.Combine(directory, marker));
         }
         finally
@@ -475,7 +475,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         await SpeakerFile.WriteAsync(directory, new SpeakerFile.Contents(names,sources) { ParticipantIds = ids, ManualNames = manual }, cancellationToken).ConfigureAwait(false);
         await TranscriptWriter.WriteAsync(directory, title ?? await ReadTitleAsync(directory, cancellationToken), transcript, names, cancellationToken)
             .ConfigureAwait(false);
-        EventActions.Notify(actionSettings(), "meeting.updated", root);
+        EventActions.Notify(actionSettings(), "meeting.updated", root, directory);
         SessionsChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -514,7 +514,7 @@ public sealed partial class ProcessingCoordinator : IAsyncDisposable
         }
         await SpeakerFile.WriteAsync(directory,new SpeakerFile.Contents(names,sources) { ParticipantIds = ids, ManualNames = manual },cancellationToken).ConfigureAwait(false);
         await TranscriptWriter.WriteAsync(directory,await ReadTitleAsync(root,cancellationToken),document,names,cancellationToken).ConfigureAwait(false);
-        EventActions.Notify(actionSettings(), "meeting.updated", root);
+        EventActions.Notify(actionSettings(), "meeting.updated", root, directory);
         SessionsChanged?.Invoke(this,EventArgs.Empty);
     }
 

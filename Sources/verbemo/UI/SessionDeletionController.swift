@@ -81,6 +81,7 @@ final class SessionDeletionController {
 
     private func finishRecycling(_ item: Pending) {
         recycle(item.dir) { [weak self] error in
+            if error == nil { WebhookQueue.shared.purge(meeting: item.dir) }
             SessionClaim.release(item.dir)
             self?.recycling.remove(item.dir)
             item.completion(error.map { .failure($0) } ?? .success(()))

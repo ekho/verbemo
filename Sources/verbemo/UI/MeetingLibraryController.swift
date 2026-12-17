@@ -1494,7 +1494,7 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         }
         let editedTab = detailTabs.selectedTabViewItem?.identifier as? String
         try PostProcessor.setSpeakerParticipant(speaker, participant: participant, name: name, in: version)
-        EventAction.notify("meeting.updated", in: session)
+        EventAction.notify("meeting.updated", in: session, artifacts: version)
         Task { @MainActor [weak self] in
             guard let self, self.selected?.dir.standardizedFileURL.path == session.standardizedFileURL.path,
                   self.artifactDirectory?.standardizedFileURL.path == version.standardizedFileURL.path else { return }

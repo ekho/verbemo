@@ -96,6 +96,13 @@ internal sealed class ApplicationWindow : Window
         sidebar.Children.Add(create);
         DockPanel.SetDock(filters, Dock.Top);
         sidebar.Children.Add(filters);
+        var deliveries = Ui.Button(T("Webhook deliveries", "Доставка вебхуков"), () => WebhookHistory.Show(this, runtime));
+        DockPanel.SetDock(deliveries, Dock.Top);
+        sidebar.Children.Add(deliveries);
+        void UpdateDeliveries() => deliveries.Visibility = filters.SelectedItem is ComboBoxItem { Tag: ApplicationDestination.Processing }
+            ? Visibility.Visible : Visibility.Collapsed;
+        filters.SelectionChanged += (_, _) => UpdateDeliveries();
+        UpdateDeliveries();
         sidebar.Children.Add(recordings.ExtractSidebar());
         body.Children.Add(new Border { Child = sidebar, BorderThickness = new Thickness(0, 0, 1, 0) }
             .Brush(Border.BackgroundProperty, "JournalSidebar").Brush(Border.BorderBrushProperty, "JournalLine"));

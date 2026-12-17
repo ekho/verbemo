@@ -9,16 +9,21 @@ internal static class EventActions
 {
     private static readonly SemaphoreSlim LogGate = new(1);
 
-    internal static void Notify(AppSettings settings, string code, string directory)
+    internal static void Notify(AppSettings settings, string code, string directory, string? artifacts = null)
     {
-        _ = StartAsync(settings, code, directory);
+        _ = StartAsync(settings, code, directory, artifacts: artifacts);
     }
 
-    internal static async Task StartAsync(AppSettings settings, string code, string directory, string? logPath = null)
+    internal static async Task StartAsync(AppSettings settings, string code, string directory, string? logPath = null, string? artifacts = null)
     {
         var clock = Stopwatch.StartNew();
         var limit = TimeSpan.FromSeconds(settings.EventActionTimeoutSeconds is >= 1 and <= 600 ? settings.EventActionTimeoutSeconds : 5);
-        var tasks = settings.EventActions.Where(action => action.Enabled && action.Events.Contains(code))
+        var targets = settings.EventActions.Where(action => action.Enabled && action.Events.Contains(code)).ToArray();
+        var occurrence = Guid.NewGuid();
+        var occurred = DateTimeOffset.UtcNow;
+        foreach (var target in targets)
+            if (target.Webhook is { } hook) WebhookQueue.Capture(settings, hook, code, occurrence, occurred, directory, artifacts ?? directory);
+        var tasks = targets.Where(action => action.Webhook is null)
             .Select(action => Task.Run(() => RunAsync(action, code, directory, clock, limit, logPath ?? Path.Combine(directory, "transcribe.log")))).ToArray();
         if (tasks.Length == 0) return;
         var remaining = limit - clock.Elapsed;
