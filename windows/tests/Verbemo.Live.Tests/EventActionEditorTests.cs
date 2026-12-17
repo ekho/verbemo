@@ -11,6 +11,51 @@ namespace Verbemo.Live.Tests;
 
 public sealed class EventActionEditorTests
 {
+    [Theory]
+    [InlineData("light")]
+    [InlineData("dark")]
+    public void Webhook_dialog_uses_journal_theme_and_saves_selection(string theme) => ApplicationWindowTests.OnSta(() =>
+    {
+        var settings = AppSettings.CreateConservative(Path.GetTempPath());
+        settings.InterfaceTheme = theme;
+        var editor = new EventActionsEditor(() => settings, update => { update(settings.EventActions); return true; });
+        var host = new Window { Content = editor, Width = 430, Height = 480, ShowInTaskbar = false };
+        Exception? error = null;
+        try
+        {
+            host.Show();
+            editor.Refresh();
+            host.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                var dialog = host.OwnedWindows.Cast<Window>().Single();
+                try
+                {
+                    Assert.Same(dialog.Resources["JournalPaper"], dialog.Background);
+                    Assert.Same(dialog.Resources["JournalInk"], dialog.Foreground);
+                    var controls = Descendants(dialog.Content).ToArray();
+                    var type = controls.OfType<ComboBox>().First();
+                    type.SelectedIndex = 1;
+                    var fields = controls.OfType<TextBox>().ToArray();
+                    fields[0].Text = "n8n";
+                    fields[2].Text = "https://example.invalid/qa";
+                    var selected = controls.OfType<CheckBox>().Single(b => Equals(b.Tag, "summary.ready"));
+                    selected.IsChecked = true;
+                    selected.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                    var save = controls.OfType<Button>().Last();
+                    Assert.True(save.IsEnabled);
+                    save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                catch (Exception ex) { error = ex; dialog.Close(); }
+            });
+            editor.Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Null(error);
+            var saved = Assert.Single(settings.EventActions);
+            Assert.Equal("https://example.invalid/qa", saved.Webhook?.Url);
+            Assert.Equal("summary.ready", Assert.Single(saved.Events));
+        }
+        finally { host.Close(); }
+    });
+
     [Fact]
     public void Saved_native_action_receives_the_edited_meeting() => ApplicationWindowTests.OnSta(() =>
     {

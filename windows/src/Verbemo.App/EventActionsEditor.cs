@@ -98,6 +98,7 @@ internal sealed class EventActionsEditor : StackPanel
         var dialog = new Window { Owner = Window.GetWindow(this), Width = 500, Height = 680,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Title = previous is null ? T("New action","Новое действие") : T("Edit action","Редактировать действие") };
+        JournalStyle.ApplyDialog(dialog, settings().InterfaceTheme);
         var body = new StackPanel { Margin = new Thickness(16) };
         dialog.Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var (nameField, name) = Ui.Field(T("Name", "Название"));
@@ -129,6 +130,7 @@ internal sealed class EventActionsEditor : StackPanel
             hookPanel.Children.Add(box);
             return box;
         }
+        hookPanel.Children.Add(Ui.Title(T("Include in webhook","Отправляемые данные")));
         var metadata = Include(T("Metadata","Метаданные"), previous?.Webhook?.Metadata ?? true);
         var transcript = Include(T("Transcript","Расшифровка"), previous?.Webhook?.Transcript == true);
         var summary = Include(T("Summary","Сводка"), previous?.Webhook?.Summary == true);

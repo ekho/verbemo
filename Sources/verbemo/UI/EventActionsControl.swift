@@ -62,11 +62,12 @@ final class EventActionsControl: NSControl {
         for (index, action) in actions.enumerated() {
             let edit = NSButton(title: action.name, target: self, action: #selector(openEditor(_:)))
             edit.isBordered = false
+            edit.contentTintColor = JournalStyle.ink
             edit.alignment = .left
             edit.tag = index
             let kind = action.webhook == nil ? localised("Script", "Скрипт") : localised("Webhook", "Вебхук")
             let detail = NSTextField(wrappingLabelWithString: kind + " · " + action.events.map { MeetingEvent(rawValue: $0)?.title ?? $0 }.joined(separator: " · "))
-            detail.textColor = .secondaryLabelColor
+            detail.textColor = JournalStyle.muted
             detail.font = .systemFont(ofSize: 11)
             let words = NSStackView(views: [edit, detail])
             words.orientation = .vertical
@@ -151,8 +152,18 @@ final class EventActionsControl: NSControl {
             return saved
         })
         let window = NSWindow(contentViewController: NSHostingController(rootView: editor))
+        window.backgroundColor = JournalStyle.paper
         sheet = window
         parent.beginSheet(window)
+    }
+}
+
+extension View {
+    @MainActor
+    func eventActionSurface() -> some View {
+        self.background(Color(nsColor: JournalStyle.paper))
+            .foregroundStyle(Color(nsColor: JournalStyle.ink))
+            .tint(Color(nsColor: JournalStyle.accent))
     }
 }
 
@@ -211,9 +222,10 @@ private struct ActionEditor: View {
                             TextField(hook.auth.wrappedValue == "header" ? localised("Header", "Заголовок") : localised("Username", "Логин"), text: hook.field)
                             SecureField(hook.credential.wrappedValue == nil ? localised("Secret", "Секрет") : localised("Leave blank to keep secret", "Оставьте пустым, чтобы сохранить секрет"), text: $secret)
                         }
-                        HStack {
+                        Text(localised("Include in webhook", "Отправляемые данные")).font(.headline)
+                        LazyVGrid(columns: [.init(.flexible(), alignment: .leading), .init(.flexible(), alignment: .leading)], alignment: .leading) {
                             Toggle(localised("Metadata", "Метаданные"), isOn: hook.metadata)
-                            Toggle(localised("Transcript", "Текст"), isOn: hook.transcript)
+                            Toggle(localised("Transcript", "Расшифровка"), isOn: hook.transcript)
                             Toggle(localised("Summary", "Сводка"), isOn: hook.summary)
                             Toggle(localised("Speakers", "Говорящие"), isOn: hook.speakers)
                         }.toggleStyle(.checkbox)
@@ -264,7 +276,8 @@ private struct ActionEditor: View {
             }.frame(height: min(590, (NSScreen.main?.visibleFrame.height ?? 760) - 180) - (status.isEmpty ? 0 : 72))
             if !status.isEmpty {
                 ScrollView { Text(status).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                    .frame(height: 60)
+                    .padding(8).frame(height: 60)
+                    .background(Color(nsColor: JournalStyle.inset), in: RoundedRectangle(cornerRadius: 6))
             }
             HStack {
                 if !isNew { Button(localised("Delete action…", "Удалить действие…"), role: .destructive, action: remove) }
@@ -274,6 +287,6 @@ private struct ActionEditor: View {
                     .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                               (draft.webhook.map { $0.endpoint == nil || !$0.validAuth || ($0.auth != "none" && $0.credential == nil && secret.isEmpty) } ?? draft.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || draft.events.isEmpty)
             }
-        }.padding(20).frame(width: 490)
+        }.padding(20).frame(width: 490).eventActionSurface()
     }
 }

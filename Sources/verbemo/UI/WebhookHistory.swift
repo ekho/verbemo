@@ -38,6 +38,7 @@ struct WebhookHistory: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text((row.meeting as NSString).lastPathComponent + " → " + (action?.name ?? "—")).bold()
                     Text(row.event + " · " + row.created.formatted())
+                        .foregroundStyle(Color(nsColor: JournalStyle.muted))
                     Text((row.running ? localised("Sending", "Отправка") : title(row.state)) + " · " +
                          localised("Attempts", "Попыток") + " \(row.attempts) · " + row.result)
                     if row.state == .waiting && !row.running {
@@ -49,7 +50,9 @@ struct WebhookHistory: View {
                         if row.state == .waiting { Button(localised("Cancel", "Отменить")) { change(row, cancel: true) } }
                     }.buttonStyle(.bordered).disabled(row.running)
                 }.padding(.vertical, 6).accessibilityElement(children: .contain)
-            }.overlay { if visible.isEmpty { Text(localised("No deliveries", "Нет отправок")) } }
+                    .listRowBackground(Color(nsColor: JournalStyle.paper))
+                    .listRowSeparatorTint(Color(nsColor: JournalStyle.line))
+            }.scrollContentBackground(.hidden).overlay { if visible.isEmpty { Text(localised("No deliveries", "Нет отправок")) } }
             if error { Text(localised("Could not save changes", "Не удалось сохранить изменения")) }
             HStack {
                 Stepper(localised("Keep history for \(days) days", "Хранить историю, дней: \(days)"), value: $days, in: 1...365)
@@ -59,7 +62,7 @@ struct WebhookHistory: View {
                 }
             }
             HStack { Spacer(); Button(localised("Close", "Закрыть"), action: close).keyboardShortcut(.cancelAction) }
-        }.padding().frame(width: 520, height: 490).task {
+        }.padding().frame(width: 520, height: 490).eventActionSurface().task {
             while !Task.isCancelled {
                 rows = queue.history
                 try? await Task.sleep(for: .seconds(1))

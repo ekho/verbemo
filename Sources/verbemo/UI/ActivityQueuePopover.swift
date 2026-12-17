@@ -174,7 +174,11 @@ final class ActivityQueuePopover: NSObject, NSPopoverDelegate {
         }
         for delivery in deliveries {
             let state = delivery.running ? localised("Sending", "Отправка") : localised("Waiting", "Ожидание")
-            content.append(NSTextField(wrappingLabelWithString: "Webhook · " + state + " · " + delivery.event + " · " + (delivery.meeting as NSString).lastPathComponent))
+            let label = NSTextField(wrappingLabelWithString: localised("Webhook", "Вебхук") + " · " + state + " · " +
+                                    delivery.event + " · " + (delivery.meeting as NSString).lastPathComponent)
+            label.textColor = JournalStyle.ink
+            label.font = .systemFont(ofSize: 12)
+            content.append(label)
         }
         updateRows(content.isEmpty ? [empty] : content)
         scrollHeight.constant = min(264, max(42, rows.fittingSize.height))

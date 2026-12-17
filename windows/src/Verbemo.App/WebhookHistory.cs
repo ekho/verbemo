@@ -13,6 +13,7 @@ internal static class WebhookHistory
         var queue = runtime.Webhooks;
         var dialog = new Window { Owner = owner, Title = T("Webhook deliveries","Доставка вебхуков"),
             Width = 530, Height = 510, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        JournalStyle.ApplyDialog(dialog, runtime.Settings.InterfaceTheme);
         var body = new DockPanel { Margin = new Thickness(14) };
         dialog.Content = body;
         var labels = new Dictionary<string, string>

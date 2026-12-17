@@ -21,6 +21,7 @@ final class ApplicationWindow: NSObject, NSWindowDelegate {
 
     @objc private func openDeliveries() {
         let sheet = NSWindow()
+        sheet.backgroundColor = JournalStyle.paper
         sheet.contentViewController = NSHostingController(rootView: WebhookHistory { [weak sheet] in
             if let sheet { sheet.sheetParent?.endSheet(sheet) }
         })
@@ -443,6 +444,7 @@ final class ApplicationWindow: NSObject, NSWindowDelegate {
         title.setAccessibilityLabel(destination.isMeetings ? localised("All meetings", "Все встречи") : title.title)
         primarySettings.state = destination.isMeetings ? .off : .on
         heading.stringValue = "/  " + (destination.isMeetings ? destination.title : localised("Settings", "Настройки"))
+        deliveries.contentTintColor = JournalStyle.accent
         deliveries.isHidden = destination != .processing
         heading.isHidden = destination.isMeetings ? destination == .allMeetings : !(settingsOverview && compactSettings)
     }

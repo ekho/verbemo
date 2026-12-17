@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import verbemo
@@ -143,6 +144,31 @@ extension WebhookTests {
             row.state = .waiting
             row.finish(code, at: now)
             #expect(row.state == .failed)
+        }
+    }
+}
+
+@Suite(.serialized) @MainActor
+struct WebhookAppearanceTests {
+    @Test(.freshHome) func actionSheetUsesJournalPaper() throws {
+        let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 600),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        let appearance = AppearanceController(window: host)
+        let editor = EventActionsControl(frame: host.contentView?.bounds ?? .zero)
+        host.contentView = editor
+        host.orderFront(nil)
+        defer {
+            if let sheet = host.attachedSheet { host.endSheet(sheet) }
+            host.orderOut(nil)
+            Config.update(path: ["interface_theme"], value: nil)
+            withExtendedLifetime(appearance) {}
+        }
+        try #require(editor.allDescendants.compactMap { $0 as? NSButton }.first { $0.tag == -1 }).performClick(nil)
+        let sheet = try #require(host.attachedSheet)
+        for theme in ["light", "dark"] {
+            Config.update(path: ["interface_theme"], value: theme)
+            #expect(sheet.backgroundColor == JournalStyle.paper)
+            #expect(sheet.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == (theme == "light" ? .aqua : .darkAqua))
         }
     }
 }
