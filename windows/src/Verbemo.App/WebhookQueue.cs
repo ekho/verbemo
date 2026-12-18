@@ -5,15 +5,19 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Verbemo.Core.Configuration;
+using Verbemo.Core.Processing;
 
 namespace Verbemo.App;
 
 internal sealed record WebhookDelivery(Guid Id, Guid Handler, string Meeting, string Event, DateTimeOffset Created,
-    DateTimeOffset Next, int Attempts = 0, string Result = "", string State = "waiting", bool Manual = false)
+    DateTimeOffset Next, int Attempts = 0, string Result = "", string State = "waiting", bool Manual = false, BackfillKey? Captured = null)
 {
+    internal static TimeSpan Delay(int previous) =>
+        TimeSpan.FromSeconds(new[] { 10, 60, 300, 1800, 3600 }[Math.Min(previous, 4)]);
+
     internal WebhookDelivery Finish(int code, DateTimeOffset now)
     {
-        var next = now.AddSeconds(new[] { 10, 60, 300, 1800, 3600 }[Math.Min(Attempts, 4)]);
+        var next = now + Delay(Attempts);
         var retry = (code is 0 or 408 or 429 or >= 500) && next <= Created.AddHours(24);
         return this with { Manual = false, Next = next, Attempts = Attempts + 1,
             Result = code > 0 ? $"HTTP {code}" : code == 0 ? "Network" : "Configuration",
@@ -27,11 +31,13 @@ internal sealed class WebhookQueue
     private readonly Dictionary<Guid, WebhookDelivery> rows = [];
     private readonly HashSet<Guid> active = [];
     private readonly string root;
+    private readonly BackfillLedger ledger;
     private readonly AppSettingsStore store;
 
     internal WebhookQueue(AppSettingsStore store, string directory)
     {
         this.store = store;
+        ledger = new(directory);
         root = Path.Combine(directory, "webhooks");
         try
         {
@@ -73,7 +79,16 @@ internal sealed class WebhookQueue
         var item = new WebhookDelivery(Guid.NewGuid(), hook.Id, directory, code, now, now);
         try
         {
+            string? Revision()
+            {
+                try { return TranscriptVersions.BackfillRevision(code, directory, artifacts); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+                { return null; }
+            }
+            var revision = Revision();
             var body = WebhookClient.Snapshot(hook, code, occurrence, item.Id, now, directory, artifacts);
+            if (revision != null && Revision() == revision)
+                item = item with { Captured = new(new EventActionSettings { Webhook = hook }, directory, code, revision) };
             lock (queue.rows)
             {
                 Directory.CreateDirectory(queue.root);
@@ -170,6 +185,7 @@ internal sealed class WebhookQueue
         }
         try
         {
+            BackfillKey? success = null;
             var result = item with { State = "failed", Result = "Expired" };
             if (item.Manual || DateTimeOffset.UtcNow <= item.Created.AddHours(24))
             {
@@ -180,6 +196,8 @@ internal sealed class WebhookQueue
                     if (target is { Enabled: false }) return;
                     var body = File.ReadAllText(FileFor(item.Id, ".body"));
                     code = (await WebhookClient.Post(target?.Webhook ?? throw new InvalidOperationException(), body).ConfigureAwait(false)).Code;
+                    if (code is >= 200 and < 300 && item.Captured is { } key)
+                        success = key with { Recipient = target.RecipientFingerprint };
                 }
                 catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException) { code = 0; }
                 catch (Exception ex) when (ex is InvalidOperationException or FormatException or IOException or UnauthorizedAccessException or ArgumentException)
@@ -188,7 +206,14 @@ internal sealed class WebhookQueue
             }
             lock (rows)
             {
-                if (rows.GetValueOrDefault(item.Id) == item) Save(result);
+                if (rows.GetValueOrDefault(item.Id) != item) return;
+                Save(result);
+                if (success != null)
+                {
+                    try { ledger.MarkLive(success, () => store.Load().Settings); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                    { Trace.WriteLine("Unable to record successful webhook"); }
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -196,5 +221,84 @@ internal sealed class WebhookQueue
             lock (rows) if (rows.ContainsKey(item.Id)) rows[item.Id] = item with { State = "failed", Result = "Storage" };
         }
         finally { lock (rows) active.Remove(item.Id); }
+    }
+
+    private static bool Prepare(BackfillItem item, EventActionSettings action)
+    {
+        var path = item.Key.Meeting;
+        var code = item.Key.Event;
+        try
+        {
+            if (!Directory.Exists(path) || new DirectoryInfo(path).LinkTarget != null) return false;
+            var audio = code == "audio.saved" && SessionInventory.ReadAsync(path).GetAwaiter().GetResult().HasAudio;
+            var meeting = BackfillMeeting.Current(path, "", item.RecordedAt, audio, false, [code]);
+            if (!meeting.Revisions.TryGetValue(code, out var revision)) return false;
+            if (item.HasBody) return true;
+            action = BackfillRunner.Limited(action, item.Key.Sections);
+            item.Key = new(action, path, code, revision);
+            item.Body = Encoding.UTF8.GetBytes(WebhookClient.Snapshot(action.Webhook!, code, item.EventId,
+                item.DeliveryId, item.OccurredAt, path, path, archive: item));
+            return TranscriptVersions.BackfillRevision(code, path) == revision;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        { return false; }
+    }
+
+    internal async Task<bool> Step(Guid runId, EventActionSettings action, BackfillRunner runner,
+        Func<WebhookSettings, string, Task<(int Code, TimeSpan Delay)>>? send = null,
+        Func<IEnumerable<EventActionSettings>>? load = null)
+    {
+        if (action.Webhook == null) return false;
+        bool LivePending() => History().Any(row => row.Handler == action.Id && row.State == "waiting" &&
+            (row.Next <= DateTimeOffset.UtcNow || IsActive(row.Id)));
+        var item = runner.Next(runId, action, LivePending(), row => Prepare(row, action));
+        if (item == null) return false;
+        var matches = (load?.Invoke() ?? store.Load().Settings.EventActions).Where(a => a.Id == action.Id).ToArray();
+        var current = matches.Length == 1 ? matches[0] : null;
+        BackfillOutcome outcome;
+        if (current?.Webhook is not { } hook || !current.Enabled || !current.Events.Contains(item.Key.Event) ||
+            current.RecipientFingerprint != item.Key.Recipient || !current.BackfillSections.SetEquals(action.BackfillSections) || LivePending())
+        {
+            runner.Complete(item, BackfillOutcome.Retry(TimeSpan.Zero));
+            return false;
+        }
+        else if (item.Body == null || hook.Endpoint == null || !WebhookClient.ValidAuth(hook))
+            outcome = BackfillOutcome.Failure("Configuration");
+        else
+        {
+            // The live worker may have finished while settings were being reloaded.
+            try
+            {
+                if (item.RepeatRevision != item.Key.Revision && ledger.Contains(item.Key))
+                {
+                    runner.Complete(item, BackfillOutcome.Skipped("delivered"));
+                    return false;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                runner.Complete(item, BackfillOutcome.Review);
+                return false;
+            }
+            var delay = WebhookDelivery.Delay(item.Attempts - 1);
+            try
+            {
+                var (code, retry) = await (send ?? WebhookClient.PostArchive)(hook, Encoding.UTF8.GetString(item.Body)).ConfigureAwait(false);
+                if (retry > TimeSpan.FromDays(1)) retry = TimeSpan.FromDays(1);
+                outcome = code switch
+                {
+                    >= 200 and < 300 => BackfillOutcome.Success,
+                    401 or 403 => BackfillOutcome.Authorization,
+                    0 or 408 or 429 or >= 500 => BackfillOutcome.Retry(retry > delay ? retry : delay),
+                    _ => BackfillOutcome.Failure($"HTTP {code}")
+                };
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException)
+            { outcome = BackfillOutcome.Retry(delay); }
+            catch (Exception ex) when (ex is InvalidOperationException or FormatException or ArgumentException or UnauthorizedAccessException)
+            { outcome = BackfillOutcome.Authorization; }
+        }
+        runner.Complete(item, outcome);
+        return true;
     }
 }

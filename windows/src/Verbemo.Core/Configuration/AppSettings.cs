@@ -310,6 +310,30 @@ public sealed record WebhookSettings(Guid Id, string Url, bool Metadata = true, 
 
 public sealed class EventActionSettings
 {
+    public Guid ScriptId { get; set; } = Guid.NewGuid();
+    public int BackfillRate { get; set; } = 1;
+    [JsonIgnore] public Guid Id => Webhook?.Id ?? ScriptId;
+    [JsonIgnore] public string RecipientFingerprint => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+        System.Text.Encoding.UTF8.GetBytes(Webhook is { } hook ? "webhook:" + hook.Url : "script:" + Script))).ToLowerInvariant();
+    [JsonIgnore]
+    public HashSet<string> BackfillSections
+    {
+        get
+        {
+            HashSet<string> sections = [];
+            if (Webhook is { } hook)
+            {
+                if (hook.Metadata) sections.Add("metadata");
+                if (hook.Transcript) sections.Add("transcript");
+                if (hook.Speakers) sections.Add("speakers");
+                if (hook.Summary) sections.Add("summary");
+                if (hook.Metadata && hook.Details) sections.Add("details");
+                if (hook.Calendar) sections.Add("calendar");
+                if (hook.Participants) sections.Add("participants");
+            }
+            return sections;
+        }
+    }
     public WebhookSettings? Webhook { get; set; }
     public string Name { get; set; } = "";
     public string Script { get; set; } = "";

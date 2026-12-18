@@ -96,7 +96,15 @@ internal sealed class ApplicationWindow : Window
         sidebar.Children.Add(create);
         DockPanel.SetDock(filters, Dock.Top);
         sidebar.Children.Add(filters);
-        var deliveries = Ui.Button(T("Webhook deliveries", "Доставка вебхуков"), () => WebhookHistory.Show(this, runtime));
+        BackfillDialog.ShowDetails = id =>
+        {
+            runtime.Archive.Wake(id);
+            ShowDestination(ApplicationDestination.Processing);
+            BackfillHistory.Show(this, runtime, id);
+        };
+        var deliveries = new StackPanel();
+        deliveries.Children.Add(Ui.Button(T("Archive deliveries", "Отправка архива"), () => BackfillHistory.Show(this, runtime)));
+        deliveries.Children.Add(Ui.Button(T("Live webhooks", "Новые вебхуки"), () => WebhookHistory.Show(this, runtime)));
         DockPanel.SetDock(deliveries, Dock.Top);
         sidebar.Children.Add(deliveries);
         void UpdateDeliveries() => deliveries.Visibility = filters.SelectedItem is ComboBoxItem { Tag: ApplicationDestination.Processing }

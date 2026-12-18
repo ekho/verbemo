@@ -34,7 +34,7 @@ public static class WebhookSnapshot
               "recurring":true,"occurrence_date":"2026-12-17T09:00:00Z","detached":false,
               "participants":[{"id":"mailto:alex@example.com","name":"Alex","email":"alex@example.com","organizer":true}]}}
             """)!.AsObject();
-        var extended = hook.Details || hook.Calendar || hook.Participants;
+        var extended = (hook.Metadata && hook.Details) || hook.Calendar || hook.Participants;
         var raw = hook.Transcript || extended ? Read(artifacts, "transcript.json") : null;
         var transcript = Document(raw);
         var segments = test ? JsonNode.Parse("""[{"start_ms":0,"end_ms":1000,"text":"Hello","speaker":"me"}]""")!.AsArray()

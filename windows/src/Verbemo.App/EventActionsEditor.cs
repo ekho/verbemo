@@ -26,17 +26,25 @@ internal sealed class EventActionsEditor : StackPanel
         ("processing.failed", T("Processing failed","Ошибка обработки"))
     ];
 
-    internal EventActionsEditor(Func<AppSettings> settings, Func<Action<List<EventActionSettings>>, bool> save)
+    private readonly Func<string, bool> deleting;
+    private readonly string dataDirectory;
+
+    internal EventActionsEditor(Func<AppSettings> settings, Func<Action<List<EventActionSettings>>, bool> save,
+        Func<string, bool>? deleting = null, string? dataDirectory = null)
     {
         this.settings = settings;
         this.save = save;
+        this.deleting = deleting ?? (_ => false);
+        this.dataDirectory = dataDirectory ?? MCP.McpProfile.Current().DataDirectory;
+        Loaded += (_, _) => { displayed = []; Refresh(); };
     }
 
     private string Example(string script) =>
         $"\"{script}\" {T("<event code>", "<код события>")} \"{Path.Combine(settings().RecordingsDirectory, T("<record folder>", "<папка записи>"))}\"";
 
     private EventActionSettings[] displayed = [];
-    private static bool SameAction(EventActionSettings a, EventActionSettings b) =>
+    internal static bool SameAction(EventActionSettings a, EventActionSettings b) =>
+        a.Id == b.Id && a.BackfillRate == b.BackfillRate &&
         a.Webhook == b.Webhook && a.Name == b.Name && a.Script == b.Script && a.Enabled == b.Enabled && a.Events.SequenceEqual(b.Events);
 
     internal void Refresh()
@@ -47,18 +55,46 @@ internal sealed class EventActionsEditor : StackPanel
         Children.Clear();
         foreach (var action in actions)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            var row = new WrapPanel { Orientation = Orientation.Horizontal };
             var title = string.Join(" · ", events.Where(e => action.Events.Contains(e.Code)).Select(e => e.Title));
             var edit = Ui.Button(action.Name, () => Edit(action));
             edit.Content = new TextBlock { Text = action.Name + Environment.NewLine + (action.Webhook is null ? T("Script", "Скрипт") : T("Webhook", "Вебхук")) + " · " + title, TextWrapping = TextWrapping.Wrap, MaxWidth = 280 };
             row.Children.Add(edit);
             var toggle = Ui.Switch(action.Name);
             toggle.IsChecked = action.Enabled;
-            toggle.Click += (_, _) => Replace(action, new EventActionSettings { Name = action.Name, Webhook = action.Webhook, Script = action.Script, Events = action.Events, Enabled = toggle.IsChecked == true });
+            toggle.Click += (_, _) => { if (!Replace(action, new EventActionSettings { ScriptId = action.ScriptId, BackfillRate = action.BackfillRate,
+                Name = action.Name, Webhook = action.Webhook, Script = action.Script, Events = action.Events, Enabled = toggle.IsChecked == true })) toggle.IsChecked = action.Enabled; };
             row.Children.Add(toggle);
+            if (action.Enabled)
+            {
+                var menu = new ContextMenu();
+                var send = new MenuItem { Header = T("Send existing recordings…", "Отправить существующие записи…") };
+                send.Click += async (_, _) => await BackfillDialog.Open(Window.GetWindow(this), settings, action, action, deleting, dataDirectory, true);
+                menu.Items.Add(send);
+                var more = Ui.Button("…", () => menu.IsOpen = true);
+                more.MinWidth = 34;
+                more.ContextMenu = menu;
+                menu.PlacementTarget = more;
+                AutomationProperties.SetName(more, T("More actions", "Другие действия") + " " + action.Name);
+                row.Children.Add(more);
+            }
             var remove = Ui.Button("🗑", () => Remove(action, Window.GetWindow(this)));
             AutomationProperties.SetName(remove, T("Delete action", "Удалить действие") + " «" + action.Name + "»");
+            remove.MinWidth = 34;
             row.Children.Add(remove);
+            try
+            {
+                var latest = new BackfillRunner(dataDirectory).Runs().Where(r => r.ActionId == action.Id).MaxBy(r => (r.Active, r.Started));
+                if (latest != null)
+                {
+                    var status = !latest.Active ? T("Finished","Завершено") :
+                        latest.Paused ? T("Paused","Пауза") : T("Sending","Отправка");
+                    var done = latest.Items.Count(item => item.State is not (BackfillState.Pending or BackfillState.Sending));
+                    row.Children.Add(Ui.Button($"{status} · {done}/{latest.Items.Count} →", () => BackfillDialog.ShowDetails?.Invoke(latest.Id)));
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            { row.Children.Add(Ui.Detail(T("History unavailable","История недоступна"))); }
             Children.Add(row);
         }
         Children.Add(Ui.Button(T("Add action","Добавить действие"), () => Edit(null)));
@@ -66,6 +102,7 @@ internal sealed class EventActionsEditor : StackPanel
 
     private bool Replace(EventActionSettings? previous, EventActionSettings? next)
     {
+        var owner = Window.GetWindow(this);
         var index = previous is null ? -1 : Array.FindIndex(displayed, action => ReferenceEquals(action, previous));
         var saved = save(list =>
         {
@@ -82,12 +119,23 @@ internal sealed class EventActionsEditor : StackPanel
             try { new SecretStore(MCP.McpProfile.Current().CredentialPrefix).Set(WebhookClient.Key(id), null); }
             catch (System.ComponentModel.Win32Exception) { MessageBox.Show(T("Could not remove the old credential.", "Не удалось удалить прежний секрет.")); }
         }
+        if (saved) _ = BackfillDialog.Open(owner, settings, previous, next, deleting, dataDirectory);
         return saved;
     }
 
     private bool Remove(EventActionSettings action, Window owner)
     {
-        if (MessageBox.Show(owner, T("Delete action", "Удалить действие") + " «" + action.Name + "»?",
+        int count;
+        try
+        {
+            count = new BackfillRunner(dataDirectory).Runs().Where(run => run.ActionId == action.Id)
+                .Sum(run => run.Items.Count(item => item.State is BackfillState.Pending or BackfillState.Sending));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        { MessageBox.Show(owner, T("History unavailable","История недоступна")); return false; }
+        if (MessageBox.Show(owner, T("Delete action", "Удалить действие") + " «" + action.Name + "»?\n" +
+            T($"Outstanding submissions: {count}. Sent data cannot be recalled.",
+              $"Незавершённых отправок: {count}. Переданные данные вернуть нельзя."),
             T("Delete action", "Удалить действие"), MessageBoxButton.YesNo, MessageBoxImage.Question,
             MessageBoxResult.No) != MessageBoxResult.Yes) return false;
         return Replace(action, null);
@@ -198,6 +246,12 @@ internal sealed class EventActionsEditor : StackPanel
         enabled.Click += (_, _) => Label();
         Label();
         body.Children.Add(enabled);
+        int[] rates = [1, 5, 10, 0];
+        var rate = new ComboBox { ItemsSource = new[] { "1", "5", "10", T("Unlimited", "Без ограничения") },
+            SelectedIndex = Math.Max(0, Array.IndexOf(rates, previous?.BackfillRate ?? 1)) };
+        var rateLabel = T("Archive events per second","Событий архива в секунду");
+        AutomationProperties.SetName(rate, rateLabel);
+        body.Children.Add(new Expander { Header = T("Advanced","Дополнительно") + " · " + rateLabel, Content = rate });
         if (previous is not null) body.Children.Add(Ui.Button(T("Delete action…","Удалить действие…"), () => { if (Remove(previous, dialog)) dialog.Close(); }));
         var cancel = Ui.Button(T("Cancel","Отмена"), dialog.Close);
         cancel.IsCancel = true;
@@ -212,7 +266,8 @@ internal sealed class EventActionsEditor : StackPanel
                 catch (System.ComponentModel.Win32Exception) { MessageBox.Show(dialog, T("Cannot save secret", "Не удалось сохранить секрет")); return; }
                 hook = hook with { Credential = key };
             }
-            if (Replace(previous, new EventActionSettings { Name = name.Text.Trim(), Webhook = hook, Script = Hook() is null ? path.Text.Trim() : "",
+            if (Replace(previous, new EventActionSettings { ScriptId = previous?.ScriptId ?? Guid.NewGuid(),
+                BackfillRate = rates[rate.SelectedIndex], Name = name.Text.Trim(), Webhook = hook, Script = Hook() is null ? path.Text.Trim() : "",
                 Events = choices.Where(b => b.IsChecked == true).Select(b => (string)b.Tag).ToList(), Enabled = enabled.IsChecked == true })) dialog.Close();
         }, accent: true);
         void Validate()

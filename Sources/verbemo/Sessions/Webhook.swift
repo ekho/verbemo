@@ -44,7 +44,7 @@ struct Webhook: Codable, Equatable, Sendable {
     var participants: Bool?
 
     func snapshot(_ event: String, _ occurrence: UUID, _ delivery: UUID, _ date: Date,
-                  _ directory: URL, _ artifacts: URL, test: Bool = false) throws -> Data {
+                  _ directory: URL, _ artifacts: URL, test: Bool = false, archive: BackfillItem? = nil) throws -> Data {
         func read(_ root: URL, _ name: String) -> Data? {
             let path = root.appendingPathComponent(name)
             guard !test, (try? path.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])).map({
@@ -56,7 +56,7 @@ struct Webhook: Codable, Equatable, Sendable {
             guard let data = read(root, name) else { return [:] }
             return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         }
-        let extended = details == true || calendar == true || participants == true
+        let extended = (metadata && details == true) || calendar == true || participants == true
         let saved = object(directory, "meta.json")
         let meta = saved.isEmpty && extended ? object(directory, ".recording.json") : saved
         let rawCalendar = test ? Webhook.demoCalendar : meta["calendar"] as? [String: Any]
@@ -140,11 +140,17 @@ struct Webhook: Codable, Equatable, Sendable {
             }
             data["metadata"] = fields
         }
-        return try JSONSerialization.data(withJSONObject: [
+        var payload: [String: Any] = [
             "schema_version": 1, "event_id": occurrence.uuidString.lowercased(),
             "delivery_id": delivery.uuidString.lowercased(), "event": event,
             "occurred_at": ISO8601DateFormatter().string(from: date), "test": test, "data": data
-        ], options: [.sortedKeys])
+        ]
+        if let archive {
+            payload["backfill"] = true
+            payload["backfill_id"] = archive.runID.uuidString.lowercased()
+            payload["meeting_recorded_at"] = archive.recordedAt.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull()
+        }
+        return try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
     }
 
     var endpoint: URL? {
@@ -155,6 +161,27 @@ struct Webhook: Codable, Equatable, Sendable {
     }
 
     func post(_ body: Data, secret: String? = nil, preview: Bool = false) async throws -> (Int, String) {
+        let result = try await request(body, secret: secret, preview: preview)
+        return (result.code, result.preview)
+    }
+
+    func postArchive(_ body: Data) async throws -> (Int, TimeInterval) {
+        let result = try await request(body, secret: nil, preview: false)
+        return (result.code, result.delay)
+    }
+
+    static func retryAfter(_ header: String?, now: Date = Date()) -> TimeInterval {
+        guard let header else { return 0 }
+        if let seconds = UInt(header) { return min(Double(seconds), 86400) }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(secondsFromGMT: 0)
+        format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return min(format.date(from: header)?.timeIntervalSince(now) ?? 0, 86400)
+    }
+
+    private func request(_ body: Data, secret: String?, preview: Bool) async throws
+        -> (code: Int, preview: String, delay: TimeInterval) {
         guard let endpoint else { throw URLError(.badURL) }
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
@@ -169,7 +196,7 @@ struct Webhook: Codable, Equatable, Sendable {
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard preview else { return (http.statusCode, "") }
+        guard preview else { return (http.statusCode, "", Self.retryAfter(http.value(forHTTPHeaderField: "Retry-After"))) }
         var result = Data()
         for try await byte in bytes.prefix(1024) { result.append(byte) }
         var text = String(decoding: result, as: UTF8.self)
@@ -178,7 +205,7 @@ struct Webhook: Codable, Equatable, Sendable {
                 text = text.replacingOccurrences(of: part, with: "•••")
             }
         }
-        return (http.statusCode, text)
+        return (http.statusCode, text, 0)
     }
 }
 

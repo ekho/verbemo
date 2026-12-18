@@ -19,6 +19,56 @@ struct RecordingRange: Codable, Equatable, Sendable {
 /// The latest result remains at the recording root for CLI and hook compatibility.
 /// Previous results have their own transcript, names, summary and processing state.
 enum TranscriptVersions {
+    // A generation token survives journal cleanup without hashing gigabytes of audio.
+    static func recordBackfillRevision(_ event: String, in directory: URL) throws {
+        guard event == "meeting.updated" || event == "audio.saved" else { return }
+        try Data(UUID().uuidString.utf8).write(to: directory.appendingPathComponent(".\(event).revision"), options: .atomic)
+    }
+
+    static func backfillRevision(_ event: String, in directory: URL, artifacts: URL? = nil) throws -> String? {
+        let file: URL
+        switch event {
+        case "meeting.created": return "created"
+        case "meeting.updated", "audio.saved": file = directory.appendingPathComponent(".\(event).revision")
+        case "summary.ready": file = (artifacts ?? directory).appendingPathComponent("summary.md")
+        case "transcript.ready": file = (artifacts ?? directory).appendingPathComponent("transcript.json")
+        case "speakers.ready":
+            let root = artifacts ?? directory
+            var names: [String: String] = [:]
+            if let data = try backfillData(root.appendingPathComponent("speakers.json")),
+               let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let mapping = json["names"] as? [String: String] {
+                names = mapping.filter { !$0.key.isEmpty && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            }
+            var assignments: [[String: Any]] = []
+            if let data = try backfillData(root.appendingPathComponent("transcript.json")),
+               let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let segments = json["segments"] as? [[String: Any]],
+               segments.contains(where: { segment in
+                   guard let label = segment["speaker"] as? String else { return false }
+                   return !["me", "them", "speaker", "", "?"].contains(label) && !label.hasSuffix(" ?")
+               }) {
+                assignments = segments.map { $0.filter { ["start_ms", "end_ms", "speaker"].contains($0.key) } }
+            }
+            guard !names.isEmpty || !assignments.isEmpty else { return nil }
+            return id(try JSONSerialization.data(withJSONObject: ["labels": assignments, "names": names], options: .sortedKeys))
+        default: return nil
+        }
+        let digest = try backfillData(file).map(id)
+        return digest ?? (event == "audio.saved" ? "legacy-audio" : nil)
+    }
+
+    private static func backfillData(_ file: URL) throws -> Data? {
+        do {
+            let attributes = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else { return nil }
+            let data = try Data(contentsOf: file)
+            return data.isEmpty ? nil : data
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
+    }
+
     static let requestFile = "transcribe.requested"
     static let requestKey = "transcription_request"
 

@@ -6,7 +6,15 @@ struct WebhookHistory: View {
     @State private var filter: WebhookDelivery.State?
     @State private var days = WebhookQueue.shared.retention
     @State private var error = false
+    let initial: UUID?
+    @State private var archive: Bool
     let close: () -> Void
+
+    init(initial: UUID? = nil, close: @escaping () -> Void) {
+        self.initial = initial
+        _archive = State(initialValue: initial != nil)
+        self.close = close
+    }
 
     private func title(_ state: WebhookDelivery.State) -> String {
         switch state {
@@ -24,7 +32,18 @@ struct WebhookHistory: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(localised("Webhook deliveries", "Доставка вебхуков")).font(.title2)
+            Picker(localised("Deliveries", "Отправки"), selection: $archive) {
+                Text(localised("Live webhooks", "Новые вебхуки")).tag(false)
+                Text(localised("Archive", "Архив")).tag(true)
+            }.pickerStyle(.segmented)
+            if archive { BackfillHistory(initial: initial) }
+            else { live }
+            HStack { Spacer(); Button(localised("Close", "Закрыть"), action: close).keyboardShortcut(.cancelAction) }
+        }.padding().frame(width: 520, height: 490).eventActionSurface()
+    }
+
+    private var live: some View {
+        VStack(alignment: .leading) {
             Picker(localised("Status", "Статус"), selection: $filter) {
                 Text(localised("All", "Все")).tag(WebhookDelivery.State?.none)
                 ForEach([WebhookDelivery.State.waiting, .delivered, .failed, .cancelled], id: \.self) {
@@ -61,8 +80,7 @@ struct WebhookHistory: View {
                     catch { self.error = true }
                 }
             }
-            HStack { Spacer(); Button(localised("Close", "Закрыть"), action: close).keyboardShortcut(.cancelAction) }
-        }.padding().frame(width: 520, height: 490).eventActionSurface().task {
+        }.task {
             while !Task.isCancelled {
                 rows = queue.history
                 try? await Task.sleep(for: .seconds(1))

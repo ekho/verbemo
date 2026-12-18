@@ -1,0 +1,1511 @@
+diff --git a/lib/areas.dart b/lib/areas.dart
+index bff7644a6545c04c9605828d357848f86e4e0554..8a0b4ea611119bcbae95f28f404400c4aa52131d 100644
+--- a/lib/areas.dart
++++ b/lib/areas.dart
+@@ -840,6 +840,7 @@ extension Areas on StudioState {
+     ]),
+   ];
+   List<Widget> queue() => [
++    ...archiveHistory(),
+     deliveryLink(),
+     if (lab.configBroken || s.meetings.any((m) => m.incomplete))
+       link(Scene.repair, Icons.build, 'Есть незавершённые материалы'),
+diff --git a/lib/backfill.dart b/lib/backfill.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..04d0116a211e43b89e3cad396ebaa0f92565c067
+--- /dev/null
++++ b/lib/backfill.dart
+@@ -0,0 +1,434 @@
++part of 'webhooks.dart';
++
++// One synthetic library per demo action. Only current completed versions
++// appear here. Missing keys mean missing evidence, including manual edits.
++class Recording {
++  Recording(this.title, this.date, this.ready);
++  final String title;
++  final DateTime? date;
++  final Map<String, int> ready;
++}
++
++typedef Marker = (String, Recording, String, int);
++
++enum Command {
++  dispatch,
++  success,
++  failure,
++  transient,
++  auth,
++  restart,
++  pause,
++  resume,
++  redirect,
++  cancel,
++  retry,
++  retryUnknown,
++}
++
++enum Result { queued, sending, success, failed, unknown, skipped, cancelled }
++
++class Preview {
++  Preview(this.period, this.repeat, this.snapshot);
++  final String period;
++  final bool repeat;
++  final int snapshot;
++  int found = 0, sent = 0, missing = 0, undated = 0;
++  final selected = <Recording, List<String>>{};
++  int get events => selected.values.fold(0, (n, v) => n + v.length);
++}
++
++class Submission {
++  Submission(this.record, this.event);
++  Submission.retry(Submission original)
++    : record = original.record,
++      event = original.event {
++    id = original.id;
++    marker = original.marker;
++    body = original.body;
++    sections = {...original.sections};
++  }
++  final Recording record;
++  final String event;
++  Result result = Result.queued;
++  String id = _id(), reason = '';
++  Marker? marker;
++  Map<String, Object?>? body;
++  Set<String> sections = {};
++  Duration? entered, due;
++  int attempts = 0;
++}
++
++class Batch {
++  Batch(
++    this.period,
++    this.snapshot,
++    this.scope,
++    this.recipient,
++    this.items,
++    this.repeat, {
++    String? runId,
++  }) : id = runId ?? _id();
++  final String period, id;
++  final bool repeat;
++  final int snapshot;
++  final Set<String> scope;
++  String recipient;
++  final List<Submission> items;
++  bool manual = false,
++      auth = false,
++      cancelled = false,
++      review = false,
++      finished = false;
++  Duration elapsed = Duration.zero, next = Duration.zero;
++  int count(Result r) => items.where((i) => i.result == r).length;
++  int get remaining => count(Result.queued) + count(Result.sending);
++  Submission? get sending =>
++      items.where((i) => i.result == Result.sending).firstOrNull;
++}
++
++class Archive {
++  Archive(this.library);
++  final List<Recording> library;
++  final successes = <Marker, int>{};
++  final history = <Batch>[];
++  final notifications = <String>[];
++  String name = 'Demo', recipient = 'demo';
++  bool script = false, enabled = true, background = false;
++  int revision = 0, rate = 1;
++  Set<String> events = {'transcript.ready', 'summary.ready'},
++      parts = {'metadata'};
++  DateTime? clock;
++  Batch? get run => history.lastOrNull;
++  bool get active => run != null && !run!.finished;
++  int get unknown => run?.count(Result.unknown) ?? 0;
++  bool get redirect => active && run!.recipient != recipient;
++  bool get paused =>
++      !enabled || redirect || run!.manual || run!.auth || run!.review;
++  // The only outgoing objects are maps in memory.
++  final simulatedRequests = <Map<String, Object?>>[];
++  factory Archive.demo(
++    DateTime now, {
++    bool script = false,
++    bool seeded = true,
++  }) {
++    final a = Archive(
++      List.generate(
++        147,
++        (i) => Recording(
++          'Встреча №${i + 1}',
++          now.subtract(Duration(hours: 147 - i)),
++          {
++            'meeting.created': 1,
++            if (i % 2 == 0) 'meeting.updated': 1,
++            'audio.saved': 1,
++            if (i < 142) 'transcript.ready': 1,
++            if (i < 116) 'summary.ready': 1,
++            if (i < 100) 'speakers.ready': 1,
++          },
++        ),
++      ),
++    )..script = script;
++    if (seeded) {
++      for (final m in a.library.take(82)) {
++        for (final e in a.events) {
++          a.live(m, e);
++        }
++      }
++    }
++    return a;
++  }
++
++  void live(Recording m, String e) {
++    if (enabled && events.contains(e) && m.ready.containsKey(e)) {
++      successes[(recipient, m, e, m.ready[e]!)] = ++revision;
++    }
++  }
++
++  void remove(Recording m) {
++    library.remove(m);
++    successes.removeWhere((k, _) => k.$2 == m);
++    if (active) {
++      for (final i in run!.items.where(
++        (i) => i.record == m && i.result == Result.queued,
++      )) {
++        i.result = Result.skipped;
++        i.reason = 'Запись удалена';
++      }
++      finish();
++    }
++  }
++
++  void finish() {
++    final b = run!;
++    if (!b.finished && b.remaining == 0) {
++      b.finished = true;
++      if (background)
++        notifications.add(
++          '$name · Успешно ${b.count(Result.success)}, ошибок ${b.count(Result.failed)}, неизвестно ${b.count(Result.unknown)}, отменено ${b.count(Result.cancelled)}, пропущено ${b.count(Result.skipped)}',
++        );
++    }
++  }
++
++  Preview preview(
++    DateTime now, {
++    int days = 7,
++    DateTime? since,
++    bool repeat = false,
++    Set<Recording> excluded = const {},
++  }) {
++    final start = since == null
++        ? (days == 0 ? null : now.subtract(Duration(days: days)))
++        : DateTime(since.year, since.month, since.day);
++    final p = Preview(
++      since != null
++          ? 'С ${start!.toString().split(" ").first}'
++          : days == 0
++          ? 'Всё время'
++          : days == 1
++          ? '24 часа'
++          : '$days дн.',
++      repeat,
++      revision,
++    );
++    final ordered = [...library]
++      ..sort((a, b) => (a.date ?? now).compareTo(b.date ?? now));
++    for (final m in ordered) {
++      if (m.date == null && start != null) {
++        p.undated++;
++        continue;
++      }
++      if (m.date != null &&
++          (m.date!.isAfter(now) || start != null && m.date!.isBefore(start)))
++        continue;
++      p.found++;
++      final ready = events
++          .where(
++            (e) =>
++                m.ready.containsKey(e) &&
++                e != 'processing.failed' &&
++                e != 'meeting.before_delete',
++          )
++          .toList();
++      if (ready.isEmpty) {
++        p.missing++;
++        continue;
++      }
++      final pending = ready
++          .where(
++            (e) =>
++                repeat ||
++                !successes.containsKey((recipient, m, e, m.ready[e]!)),
++          )
++          .toList();
++      if (pending.isEmpty) {
++        p.sent++;
++        continue;
++      }
++      if (!excluded.contains(m)) p.selected[m] = pending;
++    }
++    return p;
++  }
++
++  void start(Preview p) {
++    if (active || !enabled || p.events == 0) return;
++    history.add(
++      Batch(
++        p.period,
++        p.snapshot,
++        {...parts},
++        recipient,
++        [
++          for (final entry in p.selected.entries)
++            for (final e in entry.value) Submission(entry.key, e),
++        ],
++        p.repeat,
++      ),
++    );
++    clock = null;
++  }
++}
++
++Archive simulate(
++  Archive a,
++  Command command,
++  DateTime now, {
++  int retryAfter = 0,
++  Batch? source,
++}) {
++  final b = a.run;
++  if (b == null) return a;
++  if (!a.active &&
++      (command == Command.retry || command == Command.retryUnknown)) {
++    final previous = source ?? b;
++    if (!a.enabled || !a.history.contains(previous)) return a;
++    final target = command == Command.retry ? Result.failed : Result.unknown;
++    final retries = [
++      for (final i in previous.items)
++        if (i.result == target) Submission.retry(i),
++    ];
++    if (retries.isNotEmpty) {
++      a.history.add(
++        Batch(
++          previous.period,
++          previous.snapshot,
++          previous.scope.intersection(a.parts),
++          previous.recipient,
++          retries,
++          previous.repeat,
++          runId: previous.id,
++        ),
++      );
++      a.clock = now;
++    }
++    return a;
++  }
++  if (!a.active) return a;
++  if (a.clock != null && !a.paused && now.isAfter(a.clock!))
++    b.elapsed += now.difference(a.clock!);
++  a.clock = now;
++  final flight = b.sending;
++  switch (command) {
++    case Command.retry || Command.retryUnknown:
++      break;
++    case Command.pause:
++      b.manual = true;
++    case Command.resume:
++      b.manual = false;
++      b.auth = false;
++    case Command.cancel:
++      b.cancelled = true;
++      for (final i in b.items.where((i) => i.result == Result.queued)) {
++        i.result = Result.cancelled;
++      }
++    case Command.redirect:
++      if (flight != null) break;
++      b.recipient = a.recipient;
++      for (final i in b.items.where(
++        (i) => i.result == Result.queued && i.marker != null,
++      )) {
++        i.marker = null;
++        i.body = null;
++        i.id = _id();
++        i.entered = null;
++        i.due = null;
++        i.attempts = 0;
++      }
++      b.review = false;
++      b.auth = false;
++    case Command.restart:
++      if (flight != null)
++        flight.result = a.script
++            ? Result.unknown
++            : b.cancelled
++            ? Result.cancelled
++            : Result.queued;
++    case Command.dispatch:
++      if (a.paused || flight != null || b.cancelled || b.elapsed < b.next)
++        break;
++      for (final i in b.items.where((i) => i.result == Result.queued)) {
++        final m = i.record, e = i.event;
++        if (!a.library.contains(m) ||
++            !a.events.contains(e) ||
++            !m.ready.containsKey(e)) {
++          i.result = Result.skipped;
++          i.reason = 'Нет результата или подписки';
++          continue;
++        }
++        final key = i.marker ?? (a.recipient, m, e, m.ready[e]!);
++        if (a.successes.containsKey(key) &&
++            (!b.repeat || a.successes[key]! > b.snapshot)) {
++          i.result = Result.skipped;
++          i.reason = 'Уже отправлено';
++          continue;
++        }
++        if (i.entered != null &&
++            b.elapsed - i.entered! >= const Duration(days: 1)) {
++          i.result = Result.failed;
++          i.reason = 'Истёк срок повтора';
++          continue;
++        }
++        if (i.due != null && i.due! > b.elapsed) continue;
++        if (i.body != null && !a.parts.containsAll(i.sections)) {
++          b.review = true;
++          break;
++        }
++        i.entered ??= b.elapsed;
++        if (i.marker == null) {
++          i.marker = key;
++          i.sections = b.scope.intersection(a.parts);
++          final date = m.date?.toUtc().toIso8601String();
++          final time = now.toUtc().toIso8601String();
++          i.body = a.script
++              ? {
++                  'VERBEMO_BACKFILL': '1',
++                  'VERBEMO_BACKFILL_ID': b.id,
++                  'VERBEMO_DELIVERY_ID': i.id,
++                  'VERBEMO_OCCURRED_AT': time,
++                  if (date != null) 'VERBEMO_MEETING_RECORDED_AT': date,
++                  'argv': [e, '/demo/${m.title}'],
++                }
++              : {
++                  'schema_version': 1,
++                  'test': false,
++                  'event': e,
++                  'event_id': _id(),
++                  'delivery_id': i.id,
++                  'backfill': true,
++                  'backfill_id': b.id,
++                  'occurred_at': time,
++                  'meeting_recorded_at': date,
++                  'data': {
++                    for (final part in i.sections)
++                      if (part == 'metadata' ||
++                          m.ready.containsKey('$part.ready'))
++                        part: switch (part) {
++                          'metadata' => {'id': m.title, 'title': m.title},
++                          'transcript' => [
++                            {'text': 'Demo ${m.ready[e]}'},
++                          ],
++                          'speakers' => {'me': 'Alex'},
++                          _ => 'Demo ${m.ready[e]}',
++                        },
++                  },
++                };
++        }
++        i.result = Result.sending;
++        i.attempts++;
++        a.simulatedRequests.add(i.body!);
++        b.next =
++            b.elapsed +
++            Duration(milliseconds: a.rate == 0 ? 0 : 1000 ~/ a.rate);
++        break;
++      }
++    case Command.success ||
++        Command.auth ||
++        Command.transient ||
++        Command.failure:
++      if (flight == null) break;
++      if (command == Command.success) {
++        flight.result = Result.success;
++        if (a.library.contains(flight.record))
++          a.successes[flight.marker!] = ++a.revision;
++      } else if (!a.script &&
++          (command == Command.auth || command == Command.transient) &&
++          !b.cancelled) {
++        b.auth = command == Command.auth;
++        const delays = [10, 60, 300, 1800, 3600];
++        flight.due =
++            b.elapsed +
++            Duration(
++              seconds: b.auth
++                  ? 0
++                  : max(retryAfter, delays[min(flight.attempts - 1, 4)]),
++            );
++        flight.result = flight.due! - flight.entered! >= const Duration(days: 1)
++            ? Result.failed
++            : Result.queued;
++      } else {
++        flight.result = Result.failed;
++      }
++  }
++  a.finish();
++  return a;
++}
+diff --git a/lib/lab.dart b/lib/lab.dart
+index 4784a0dab33a400982c92b047f684873d219c262..0ed7afa7b8e976109957cc6fb6a43cafafc5a199 100644
+--- a/lib/lab.dart
++++ b/lib/lab.dart
+@@ -309,6 +309,7 @@ extension Playground on StudioState {
+     if (lab.closed || lab.manualClock && !force) return;
+
+     if (!force &&
++        !editor.archives.values.any((a) => a.active) &&
+         lab.countdown == 0 &&
+         s.jobs.isEmpty &&
+         !s.playing &&
+@@ -323,6 +324,7 @@ extension Playground on StudioState {
+     change(() {
+       for (var i = 0; i < seconds; i++) {
+         lab.clockTime++;
++        tickArchives();
+         if (!web.manualClock) web.advance(1, offline: lab.offline);
+         if (lab.update == 1)
+           lab.update = lab.offline
+@@ -926,6 +928,9 @@ extension Playground on StudioState {
+
+   void restart() => change(() {
+     lab.closed = false;
++    for (final a in editor.archives.values.toSet()) {
++      simulate(a, Command.restart, archiveNow);
++    }
+     web.advance(0, offline: lab.offline);
+     if (flag('Запускать вместе с Verbemo')) setTalkAlive(true);
+     if (!lab.alive) s.calls.unavailable.add(talk.id);
+diff --git a/lib/preferences.dart b/lib/preferences.dart
+index ad6232c0f8f9775c91a6f6da46ce5838847a9315..a4ed588b07110d59d4ed30c706d8e389bf496eff 100644
+--- a/lib/preferences.dart
++++ b/lib/preferences.dart
+@@ -801,6 +801,7 @@ extension Preferences on StudioState {
+   void editRule(int? i) {
+     editor.reset();
+     d.editing = i;
++    if (i != null) loadArchive(scriptArchive(d.actions[i]));
+     final rule = i == null ? null : d.actions[i];
+     d.triggers
+       ..clear()
+@@ -881,10 +882,20 @@ extension Preferences on StudioState {
+                           name: d.script.trim(),
+                           path: d.path.trim(),
+                           events: {...d.triggers},
+-                          enabled:
+-                              editor.saved?.enabled ??
+-                              (d.editing == null ||
+-                                  d.actions[d.editing!].enabled),
++                          enabled: editor.enabled,
++                        );
++                        final archive = d.editing == null
++                            ? editor.saved == null
++                                  ? newArchive()
++                                  : hookArchive(editor.saved!)
++                            : scriptArchive(d.actions[d.editing!]);
++                        editor.archives[rule.events] = archive;
++                        saveArchive(
++                          archive,
++                          rule.name,
++                          rule.path,
++                          rule.events,
++                          null,
+                         );
+                         if (d.editing == null) {
+                           if (editor.saved != null) web.remove(editor.saved!);
+@@ -905,7 +916,7 @@ extension Preferences on StudioState {
+         ]),
+       section('Правила · ${d.actions.length + web.hooks.length}', [
+         ...webhookRules(),
+-        for (final (i, r) in d.actions.indexed)
++        for (final (i, r) in d.actions.indexed) ...[
+           ListTile(
+             contentPadding: EdgeInsets.zero,
+             title: labelText(r.name),
+@@ -914,26 +925,34 @@ extension Preferences on StudioState {
+               label: '${tr('Включить действие')} · ${r.name}',
+               child: Switch(
+                 value: r.enabled,
+-                onChanged: (v) => change(
+-                  () => d.actions[i] = (
++                onChanged: (v) => change(() {
++                  toggleArchive(scriptArchive(r), v);
++                  d.actions[i] = (
+                     name: r.name,
+                     path: r.path,
+                     events: r.events,
+                     enabled: v,
+-                  ),
+-                ),
++                  );
++                }),
+               ),
+             ),
+             onTap: () => change(() => editRule(i)),
+             trailing: icon(Icons.delete_outline, 'Удалить действие', () async {
+-              if (await confirm('Удалить действие?', r.name, 'Удалить') &&
++              if (await confirm(
++                    'Удалить действие?',
++                    deletion(scriptArchive(r)),
++                    'Удалить',
++                  ) &&
+                   mounted)
+                 change(() {
++                  forget(scriptArchive(r));
+                   d.actions.removeAt(i);
+                   editRule(null);
+                 });
+             }),
+           ),
++          archiveMenu(scriptArchive(r)),
++        ],
+         deliveryLink(),
+         link(Scene.hooks, Icons.alt_route, 'Проверить выполнение и ошибки'),
+       ]),
+diff --git a/lib/services.dart b/lib/services.dart
+index f8d2f0b183b1c33db6eb0c674b13f7ce3ac9fdc1..86a0eac63e8090008af28a8446034b91d296d5e3 100644
+--- a/lib/services.dart
++++ b/lib/services.dart
+@@ -628,6 +628,7 @@ extension Services on StudioState {
+                     }),
+             ),
+             note(lab.hookResult),
++            ...archiveHistory(),
+             deliveryLink(),
+             for (final (meeting, rule, event) in lab.failedActions)
+               if (meeting == m &&
+diff --git a/lib/webhook_ui.dart b/lib/webhook_ui.dart
+index 477e037466b8dd2afb195dedb23608b9f4797976..99dc6aeb31552073b9a85ab28989e502328871a6 100644
+--- a/lib/webhook_ui.dart
++++ b/lib/webhook_ui.dart
+@@ -1,7 +1,9 @@
+ part of 'studio.dart';
+
+ class HookEditor {
+-  bool webhook = false;
++  bool webhook = false, enabled = true;
++  int rate = 1;
++  final archives = <Object, Archive>{};
+   Webhook draft = Webhook();
+   Webhook? saved;
+   Webhook? lastSaved;
+@@ -11,6 +13,8 @@ class HookEditor {
+
+   void reset() {
+     webhook = false;
++    enabled = true;
++    rate = 1;
+     draft = Webhook();
+     saved = null;
+     test = null;
+@@ -34,6 +38,23 @@ extension WebhookViews on StudioState {
+       editor.webhook = v == 'Вебхук';
+       editor.test = null;
+     }),
++    SwitchListTile(
++      contentPadding: EdgeInsets.zero,
++      title: Text(wh('Активно', 'Enabled')),
++      value: editor.enabled,
++      onChanged: (v) => change(() => editor.enabled = v),
++    ),
++    ExpansionTile(
++      title: Text(wh('Дополнительно', 'Advanced')),
++      children: [
++        Text('Событий архива в секунду'),
++        options(
++          ['1', '5', '10', 'Без ограничения'],
++          editor.rate == 0 ? 'Без ограничения' : editor.rate.toString(),
++          (v) => editor.rate = int.tryParse(v) ?? 0,
++        ),
++      ],
++    ),
+     if (editor.saved != null && !editor.webhook)
+       note(
+         wh(
+@@ -47,6 +68,7 @@ extension WebhookViews on StudioState {
+     editRule(null);
+     editor.webhook = true;
+     editor.saved = h;
++    loadArchive(hookArchive(h));
+     editor.draft = h.draft();
+     d.script = h.name;
+     d.triggers.addAll(h.events);
+@@ -59,11 +81,18 @@ extension WebhookViews on StudioState {
+     h.events
+       ..clear()
+       ..addAll(d.triggers);
++    final archive = editor.saved != null
++        ? hookArchive(editor.saved!)
++        : d.editing != null
++        ? scriptArchive(d.actions[d.editing!])
++        : newArchive();
++    editor.archives[h.id] = archive;
++    saveArchive(archive, h.name, h.url, h.events, h.parts);
++    h.enabled = editor.enabled;
+     if (editor.saved != null) {
+-      h.enabled = editor.saved!.enabled;
+       web.hooks[web.hooks.indexOf(editor.saved!)] = h;
+     } else {
+-      if (d.editing != null) h.enabled = d.actions.removeAt(d.editing!).enabled;
++      if (d.editing != null) d.actions.removeAt(d.editing!);
+       web.hooks.add(h);
+     }
+     editRule(null);
+@@ -79,7 +108,10 @@ extension WebhookViews on StudioState {
+             label: wh('Включить вебхук', 'Enable webhook') + ' · ' + h.name,
+             child: Switch(
+               value: h.enabled,
+-              onChanged: (v) => change(() => h.enabled = v),
++              onChanged: (v) => change(() {
++                toggleArchive(hookArchive(h), v);
++                h.enabled = v;
++              }),
+             ),
+           ),
+           title: labelText(h.name),
+@@ -98,7 +130,7 @@ extension WebhookViews on StudioState {
+               if (await confirm(
+                     wh('Удалить вебхук?', 'Delete webhook?'),
+                     wh(
+-                      '${h.name} · Ожидающие доставки отменятся. История сохранится без возможности повтора.',
++                      '${deletion(hookArchive(h))} · Ожидающие доставки отменятся. История сохранится без возможности повтора.',
+                       '${h.name} · Pending deliveries will be cancelled. History will remain without retries.',
+                     ),
+                     'Удалить',
+@@ -106,6 +138,7 @@ extension WebhookViews on StudioState {
+                   mounted) {
+                 change(() {
+                   if (editor.saved == h) editRule(null);
++                  forget(hookArchive(h));
+                   web.remove(h);
+                 });
+               }
+@@ -113,6 +146,7 @@ extension WebhookViews on StudioState {
+           ),
+         ),
+       );
++      yield archiveMenu(hookArchive(h));
+     }
+   }
+
+@@ -582,3 +616,395 @@ extension WebhookViews on StudioState {
+     ];
+   }
+ }
++
++extension ArchiveViews on StudioState {
++  DateTime get archiveNow =>
++      DateTime.utc(2026, 12, 18).add(Duration(seconds: lab.clockTime));
++  Archive newArchive() =>
++      Archive.demo(archiveNow, seeded: false)..enabled = false;
++  Archive hookArchive(Webhook h) => editor.archives.putIfAbsent(
++    h.id,
++    () => newArchive()
++      ..name = h.name
++      ..recipient = h.url
++      ..enabled = h.enabled
++      ..events = {...h.events}
++      ..parts = {...h.parts},
++  );
++  Archive scriptArchive(Rule r) => editor.archives.putIfAbsent(
++    r.events,
++    () => newArchive()
++      ..name = r.name
++      ..recipient = r.path
++      ..enabled = r.enabled
++      ..events = {...r.events}
++      ..script = true
++      ..parts = {},
++  );
++  void loadArchive(Archive a) {
++    editor.rate = a.rate;
++    editor.enabled = a.enabled;
++  }
++
++  String deletion(Archive a) =>
++      '${a.name} · Осталось отправить: ${a.run?.remaining ?? 0}. Переданные данные вернуть нельзя.';
++  void forget(Archive a) {
++    editor.archives.removeWhere((_, v) => v == a);
++    a.successes.clear();
++    simulate(a, Command.cancel, archiveNow);
++  }
++
++  void saveArchive(
++    Archive a,
++    String name,
++    String target,
++    Set<String> events,
++    Set<String>? parts,
++  ) {
++    final expanded = parts != null && !a.parts.containsAll(parts);
++    final offer =
++        !a.enabled ||
++        a.recipient != target ||
++        expanded ||
++        a.script != (parts == null);
++    a
++      ..name = name
++      ..events = {...events}
++      ..parts = {...?parts}
++      ..rate = editor.rate
++      ..recipient = target
++      ..script = parts == null
++      ..enabled = editor.enabled;
++    if (a.active &&
++        a.run!.review &&
++        a.run!.items
++            .where((i) => i.result == Result.queued)
++            .every((i) => a.parts.containsAll(i.sections)))
++      a.run!.review = false;
++    if (offer && a.enabled) openArchive(a, automatic: true, expanded: expanded);
++  }
++
++  void toggleArchive(Archive a, bool enabled) {
++    a.enabled = enabled;
++    if (enabled) openArchive(a, automatic: true);
++  }
++
++  void tickArchives() {
++    for (final a in editor.archives.values.toSet().where((a) => a.active)) {
++      for (int n = 0; n < (a.rate == 0 ? 1000 : a.rate); n++) {
++        final time = archiveNow.add(
++          Duration(milliseconds: a.rate == 0 ? 0 : n * 1000 ~/ a.rate),
++        );
++        if (a.script && a.run!.sending != null) {
++          simulate(
++            a,
++            value('Исход сценария', 'Успех') == 'Успех'
++                ? Command.success
++                : Command.failure,
++            time,
++          );
++        }
++        simulate(a, Command.dispatch, time);
++        if (a.run!.sending == null) break;
++        // Keep the last script in flight until the next simulated tick.
++        if (a.script && (a.rate == 0 ? a.run!.remaining == 1 : n == a.rate - 1))
++          break;
++        final status = lab.offline ? 0 : web.response;
++        simulate(
++          a,
++          a.script
++              ? (value('Исход сценария', 'Успех') == 'Успех'
++                    ? Command.success
++                    : Command.failure)
++              : status >= 200 && status < 300
++              ? Command.success
++              : status == 401 || status == 403
++              ? Command.auth
++              : status == 0 || status == 408 || status == 429 || status >= 500
++              ? Command.transient
++              : Command.failure,
++          time,
++        );
++      }
++    }
++  }
++
++  Widget archiveMenu(Archive a) => Wrap(
++    children: [
++      if (a.enabled)
++        TextButton(
++          onPressed: () => openArchive(a),
++          child: Text(
++            wh('Отправить существующие записи…', 'Send existing recordings…'),
++          ),
++        ),
++      if (a.run != null)
++        TextButton(
++          onPressed: () => go(Scene.queue),
++          child: Text('Обработка · осталось ${a.run!.remaining}'),
++        ),
++    ],
++  );
++  void openArchive(Archive a, {bool automatic = false, bool expanded = false}) {
++    if (a.active) {
++      go(Scene.queue);
++      return;
++    }
++    if (automatic && (a.library.isEmpty || s.meetings.isEmpty)) return;
++    final now = archiveNow;
++    int days = 7;
++    DateTime? since;
++    bool repeat = expanded, show = false;
++    String search = '';
++    final excluded = <Recording>{};
++    showDialog<void>(
++      context: nav.currentContext!,
++      builder: (ctx) => StatefulBuilder(
++        builder: (ctx, refresh) {
++          final all = a.preview(now, days: days, since: since, repeat: repeat);
++          final p = a.preview(
++            now,
++            days: days,
++            since: since,
++            repeat: repeat,
++            excluded: excluded,
++          );
++          final n = p.events;
++          final unit = n % 100 >= 11 && n % 100 <= 14
++              ? 'событий'
++              : switch (n % 10) {
++                  1 => 'событие',
++                  2 || 3 || 4 => 'события',
++                  _ => 'событий',
++                };
++          return AlertDialog(
++            scrollable: true,
++            title: Text(
++              wh('Отправить существующие записи?', 'Send existing recordings?'),
++            ),
++            content: SizedBox(
++              width: 390,
++              child: Column(
++                mainAxisSize: MainAxisSize.min,
++                crossAxisAlignment: CrossAxisAlignment.start,
++                children: [
++                  Text(
++                    '${a.name} · ${a.script ? a.recipient : Uri.tryParse(a.recipient)?.host}\n${a.script ? a.events.join(", ") : a.parts.join(", ")}',
++                  ),
++                  if (automatic) const Text('Новые события уже включены.'),
++                  const Text(
++                    'Демо · 147 синтетических встреч. Для старых записей возможны дубли.',
++                  ),
++                  Wrap(
++                    spacing: 4,
++                    children: [
++                      for (final d in [1, 7, 30, 90, 0])
++                        ChoiceChip(
++                          label: Text(
++                            d == 0
++                                ? 'Всё время'
++                                : d == 1
++                                ? '24 часа'
++                                : '$d дн.',
++                          ),
++                          selected: since == null && days == d,
++                          onSelected: (_) => refresh(() {
++                            days = d;
++                            since = null;
++                            excluded.clear();
++                          }),
++                        ),
++                      TextButton(
++                        onPressed: () async {
++                          final date = await showDatePicker(
++                            context: ctx,
++                            firstDate: DateTime(1970),
++                            lastDate: now,
++                            initialDate: since ?? now,
++                          );
++                          if (date != null && ctx.mounted)
++                            refresh(() {
++                              since = date;
++                              excluded.clear();
++                            });
++                        },
++                        child: Text(since == null ? 'С даты…' : p.period),
++                      ),
++                    ],
++                  ),
++                  CheckboxListTile(
++                    contentPadding: EdgeInsets.zero,
++                    title: const Text('Отправить повторно'),
++                    value: repeat,
++                    onChanged: (v) => refresh(() {
++                      repeat = v!;
++                      excluded.clear();
++                    }),
++                  ),
++                  Text(
++                    'Найдено ${p.found} · уже отправлено ${p.sent} · без результата ${p.missing}\nВыбрано встреч: ${p.selected.length} · событий: $n',
++                  ),
++                  if (p.undated > 0)
++                    Text('Нет даты: ${p.undated}. Выберите всё время.'),
++                  if (all.events == 0)
++                    const Text(
++                      'Нет новых подходящих результатов. Измените период или включите повтор.',
++                    ),
++                  if (all.events > 0)
++                    TextButton(
++                      onPressed: () => refresh(() => show = !show),
++                      child: Text(show ? 'Скрыть список' : 'Выбрать встречи'),
++                    ),
++                  if (show) ...[
++                    TextField(
++                      decoration: const InputDecoration(
++                        labelText: 'Поиск по названию',
++                      ),
++                      onChanged: (v) => refresh(() => search = v),
++                    ),
++                    Wrap(
++                      children: [
++                        TextButton(
++                          onPressed: () => refresh(excluded.clear),
++                          child: const Text('Выбрать все'),
++                        ),
++                        TextButton(
++                          onPressed: () =>
++                              refresh(() => excluded.addAll(all.selected.keys)),
++                          child: const Text('Снять все'),
++                        ),
++                      ],
++                    ),
++                    SizedBox(
++                      height: 150,
++                      child: ListView(
++                        children: [
++                          for (final m in all.selected.keys.where(
++                            (m) => m.title.toLowerCase().contains(
++                              search.toLowerCase(),
++                            ),
++                          ))
++                            CheckboxListTile(
++                              title: Text(m.title),
++                              value: !excluded.contains(m),
++                              onChanged: (v) => refresh(
++                                () => v! ? excluded.remove(m) : excluded.add(m),
++                              ),
++                            ),
++                        ],
++                      ),
++                    ),
++                  ],
++                ],
++              ),
++            ),
++            actions: [
++              TextButton(
++                onPressed: () => Navigator.pop(ctx),
++                child: Text(
++                  automatic
++                      ? wh('Только новые записи', 'New recordings only')
++                      : wh('Отмена', 'Cancel'),
++                ),
++              ),
++              FilledButton(
++                onPressed: n == 0
++                    ? null
++                    : () {
++                        Navigator.pop(ctx);
++                        change(() => a.start(p));
++                        go(Scene.queue);
++                      },
++                child: Text('Отправить $n $unit'),
++              ),
++            ],
++          );
++        },
++      ),
++    );
++  }
++
++  Iterable<Widget> archiveHistory() sync* {
++    for (final a in editor.archives.values.toSet()) {
++      if (a.notifications.isNotEmpty)
++        yield note('Демо · уведомление: ${a.notifications.last}');
++      for (final b in a.history.reversed) {
++        Widget button(String text, Command c) => TextButton(
++          onPressed: () async {
++            if (a.script &&
++                (c == Command.retry || c == Command.retryUnknown) &&
++                !await confirm(
++                  'Повторить запуск?',
++                  'Файлы могли измениться. Возможна повторная отправка.',
++                  'Повторить',
++                ))
++              return;
++            if (mounted) change(() => simulate(a, c, archiveNow, source: b));
++          },
++          child: Text(text),
++        );
++        yield section('Архив · ${a.name} · ${b.period}', [
++          Text(
++            'Обработано ${b.items.length - b.remaining} из ${b.items.length} · осталось ${b.remaining}\nУспешно ${b.count(Result.success)} · ошибок ${b.count(Result.failed)} · пропущено ${b.count(Result.skipped)} · отменено ${b.count(Result.cancelled)} · неизвестно ${b.count(Result.unknown)}',
++          ),
++          if (!b.finished) ...[
++            SwitchListTile(
++              title: const Text('Демо · приложение в фоне'),
++              value: a.background,
++              onChanged: (v) => change(() => a.background = v),
++            ),
++            if (!a.enabled) const Text('Действие выключено'),
++            if (a.redirect)
++              const Text(
++                'Получатель изменился. Переданные данные останутся у прежнего получателя.',
++              ),
++            if (b.review)
++              const Text(
++                'Состав данных уменьшен. Отмените оставшиеся отправки или восстановите выбор.',
++              ),
++            if (b.auth) const Text('Проверьте авторизацию'),
++            Wrap(
++              children: [
++                if (a.redirect)
++                  button('Продолжить с новым получателем', Command.redirect),
++                if (b.manual || b.auth)
++                  button('Продолжить', Command.resume)
++                else
++                  button('Пауза', Command.pause),
++                button('Отменить отправку', Command.cancel),
++                if (a.script && b.sending != null)
++                  button('Демо · сбой во время запуска', Command.restart),
++                TextButton(
++                  onPressed: () => change(() {
++                    final i = b.items
++                        .where((i) => i.result == Result.queued)
++                        .firstOrNull;
++                    if (i != null) a.live(i.record, i.event);
++                  }),
++                  child: const Text('Демо · новое событие'),
++                ),
++              ],
++            ),
++          ] else if (!a.active && a.enabled) ...[
++            if (b.count(Result.failed) > 0)
++              button('Повторить неудачные', Command.retry),
++            if (b.count(Result.unknown) > 0)
++              button('Результат неизвестен · повторить', Command.retryUnknown),
++          ],
++          ExpansionTile(
++            title: const Text('Подробности'),
++            children: [
++              for (final i in b.items)
++                ListTile(
++                  title: Text('${i.record.title} · ${i.event}'),
++                  subtitle: Text(
++                    '${i.result == Result.unknown ? "Результат неизвестен" : i.result.name} ${i.reason}\n${i.body ?? ""}',
++                  ),
++                ),
++            ],
++          ),
++        ]);
++      }
++    }
++  }
++}
+diff --git a/lib/webhooks.dart b/lib/webhooks.dart
+index df06785c06c2f2203c05c82f9a85ada6783e7c48..c68b869b2128e5c7d3a07b73162a8a3fbe394a95 100644
+--- a/lib/webhooks.dart
++++ b/lib/webhooks.dart
+@@ -1,6 +1,7 @@
+ import 'dart:convert';
+ import 'dart:math';
+ import 'session.dart';
++part 'backfill.dart';
+
+ // Synthetic transport only. No endpoint, credential or meeting reference is
+ // copied into a delivery. Store just the presence of a demo credential.
+diff --git a/test/backfill_test.dart b/test/backfill_test.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..a788d19c58b2bff0a4be42af94783b6b02b8a8aa
+--- /dev/null
++++ b/test/backfill_test.dart
+@@ -0,0 +1,218 @@
++import 'dart:io';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:verbemo_studio/webhooks.dart';
++
++void main() {
++  final now = DateTime.utc(2026, 12, 18);
++  test('147 meetings, 82 sent, 5 missing, 34 pairs and 26 singles', () {
++    final state = Archive.demo(now);
++    final preview = state.preview(now);
++    expect(preview.events, 94);
++    expect(
++      (preview.found, preview.sent, preview.missing, preview.selected.length),
++      (147, 82, 5, 60),
++    );
++  });
++  test('interrupted script is never replayed automatically', () {
++    final state = Archive.demo(now, script: true);
++    state.start(state.preview(now));
++    simulate(state, Command.dispatch, now);
++    final recovered = simulate(state, Command.restart, now);
++    expect(recovered.unknown, 1);
++    simulate(state, Command.dispatch, now.add(const Duration(seconds: 1)));
++    expect(
++      state.simulatedRequests.last['VERBEMO_DELIVERY_ID'],
++      isNot(state.simulatedRequests.first['VERBEMO_DELIVERY_ID']),
++    );
++  });
++  const event = 'transcript.ready';
++  Archive sample({bool script = false}) => Archive([
++    Recording('One', now, {event: 1}),
++  ])..script = script;
++  DateTime after(int seconds) => now.add(Duration(seconds: seconds));
++  test('simulated webhook never constructs HTTP client', () {
++    int simulatedNetworkRequests = 0;
++    HttpOverrides.runZoned(
++      () {
++        final a = sample();
++        a.start(a.preview(now));
++        simulate(a, Command.dispatch, now);
++        expect(a.simulatedRequests.single['backfill'], true);
++      },
++      createHttpClient: (_) {
++        simulatedNetworkRequests++;
++        throw StateError('Unexpected HTTP client');
++      },
++    );
++    expect(simulatedNetworkRequests, 0);
++  });
++  test(
++    'bounded, undated and excluded meetings, partial live successes, changed version',
++    () {
++      final a = Archive.demo(now);
++      final m = a.library[82];
++      a.live(m, event);
++      expect(a.preview(now).events, 93);
++      expect(a.preview(now, excluded: {m}).events, 92);
++      m.ready[event] = 2;
++      expect(a.preview(now).events, 94);
++      expect(a.preview(now, repeat: true).events, 258);
++      expect(a.preview(now, days: 1).found, 24);
++      a.library.add(
++        Recording('No date', null, {
++          event: 1,
++          'processing.failed': 1,
++          'meeting.before_delete': 1,
++        }),
++      );
++      a.events.addAll(['processing.failed', 'meeting.before_delete']);
++      expect(a.preview(now).undated, 1);
++      expect(a.preview(now, days: 0).events, 95);
++      expect(a.preview(now, since: DateTime(2026, 12, 19)).found, 0);
++    },
++  );
++  test('live supersedes a repeat, removing meetings cleans markers', () {
++    final a = sample();
++    final m = a.library.first;
++    a.live(m, event);
++    a.start(a.preview(now, repeat: true));
++    a.live(m, event);
++    simulate(a, Command.dispatch, now);
++    expect(a.run!.count(Result.skipped), 1);
++    expect(a.simulatedRequests, isEmpty);
++    a.remove(m);
++    expect(a.successes, isEmpty);
++  });
++  test(
++    'retry freezes body, restart and pause preserve active budget, repeat gets new id',
++    () {
++      final a = sample();
++      a.start(a.preview(now));
++      simulate(a, Command.dispatch, now);
++      final first = a.simulatedRequests.first;
++      simulate(a, Command.transient, now, retryAfter: 40);
++      simulate(a, Command.pause, after(1));
++      a.enabled = false;
++      simulate(a, Command.restart, after(90000));
++      a.enabled = true;
++      simulate(a, Command.dispatch, after(90010));
++      expect(a.run!.manual, true);
++      simulate(a, Command.resume, after(90010));
++      simulate(a, Command.dispatch, after(90048));
++      expect(a.simulatedRequests.length, 1);
++      simulate(a, Command.dispatch, after(90049));
++      expect(a.simulatedRequests.last, same(first));
++      simulate(a, Command.success, after(90049));
++      expect(a.preview(now).events, 0);
++      a.start(a.preview(now, repeat: true));
++      simulate(a, Command.dispatch, after(90050));
++      expect(
++        a.simulatedRequests.last['delivery_id'],
++        isNot(first['delivery_id']),
++      );
++    },
++  );
++  test('redirect and authorization are explicit. Scope cannot expand', () {
++    final a = sample();
++    a.start(a.preview(now));
++    a.parts.add('transcript');
++    simulate(a, Command.dispatch, now);
++    expect((a.simulatedRequests.first['data'] as Map).keys, ['metadata']);
++    simulate(a, Command.auth, now);
++    simulate(a, Command.dispatch, after(50));
++    expect(a.simulatedRequests.length, 1);
++    a.recipient = 'new';
++    simulate(a, Command.resume, after(50));
++    expect(a.paused, true);
++    simulate(a, Command.redirect, after(50));
++    simulate(a, Command.dispatch, after(51));
++    expect(a.simulatedRequests.length, 2);
++    expect(
++      a.simulatedRequests.last['delivery_id'],
++      isNot(a.simulatedRequests.first['delivery_id']),
++    );
++    simulate(a, Command.transient, after(51));
++    a.parts.clear();
++    simulate(a, Command.dispatch, after(61));
++    expect(a.run!.review, true);
++  });
++  test(
++    'oldest first, delayed retry yields, expiration and manual failure retry',
++    () {
++      final a = sample();
++      a.library.add(Recording('Old', after(-1), {event: 1}));
++      a.start(a.preview(now));
++      simulate(a, Command.dispatch, now);
++      expect(a.run!.sending!.record.title, 'Old');
++      simulate(a, Command.transient, now);
++      simulate(a, Command.dispatch, now);
++      expect(a.run!.sending, isNull);
++      simulate(a, Command.dispatch, after(1));
++      expect(a.run!.sending!.record.title, 'One');
++      simulate(a, Command.success, after(1));
++      simulate(a, Command.dispatch, after(86400));
++      expect(a.run!.count(Result.failed), 1);
++      simulate(a, Command.retry, after(86401));
++      expect(a.run!.remaining, 1);
++    },
++  );
++  test('cancel settles in-flight result, one background notification', () {
++    final a = Archive.demo(now)..background = true;
++    a.start(a.preview(now));
++    a.start(a.preview(now));
++    expect(a.history.length, 1);
++    simulate(a, Command.dispatch, now);
++    simulate(a, Command.cancel, now);
++    expect(a.run!.count(Result.cancelled), 93);
++    expect(a.notifications, isEmpty);
++    simulate(a, Command.success, after(2));
++    simulate(a, Command.restart, after(3));
++    expect(a.run!.count(Result.success), 1);
++    expect(a.notifications.length, 1);
++  });
++  test('unknown scripts are excluded from failure retry', () {
++    final a = sample(script: true);
++    a.library.first.ready['summary.ready'] = 1;
++    a.start(a.preview(now));
++    simulate(a, Command.dispatch, now);
++    simulate(a, Command.restart, now);
++    simulate(a, Command.dispatch, after(1));
++    simulate(a, Command.failure, after(1));
++    simulate(a, Command.retry, after(2));
++    expect(a.run!.items.single.event, 'summary.ready');
++    final first = a.history.first;
++    expect(a.run!.items.single.id, first.items.last.id);
++    simulate(a, Command.dispatch, after(2));
++    simulate(a, Command.success, after(2));
++    simulate(a, Command.retryUnknown, after(3), source: first);
++    expect(a.run!.items.single.id, first.items.first.id);
++    expect(a.run!.items.single.marker, first.items.first.marker);
++    expect(a.run!.id, first.id);
++    expect(a.run!.items.single.body, same(first.items.first.body));
++  });
++  test('already successful version can become current again', () {
++    final a = sample();
++    final m = a.library.first;
++    a.live(m, event);
++    m.ready[event] = 2;
++    a.start(a.preview(now));
++    m.ready[event] = 1;
++    simulate(a, Command.dispatch, now);
++    expect(a.run!.count(Result.skipped), 1);
++    a.start(a.preview(now, repeat: true));
++    simulate(a, Command.dispatch, now);
++    expect(a.run!.sending, isNotNull);
++  });
++  test('manual retry retains frozen webhook and success key', () {
++    final a = sample();
++    a.start(a.preview(now));
++    simulate(a, Command.dispatch, now);
++    simulate(a, Command.failure, now);
++    a.library.single.ready[event] = 2;
++    simulate(a, Command.retry, after(10));
++    simulate(a, Command.dispatch, after(10));
++    expect(a.simulatedRequests.last, same(a.simulatedRequests.first));
++    simulate(a, Command.success, after(10));
++    expect(a.preview(now).events, 1);
++  });
++}
+diff --git a/test/webhooks_test.dart b/test/webhooks_test.dart
+index 9c550ac281140a268029ab04bb0f140c12b05eba..614add7993e8f157daee6df2f0119f6395906627 100644
+--- a/test/webhooks_test.dart
++++ b/test/webhooks_test.dart
+@@ -161,4 +161,20 @@ void main() {
+     queue.advance(7 * 86400);
+     expect(queue.deliveries, isEmpty);
+   });
++
++  test(
++    'Journal retention leaves archive markers and active webhook retries intact',
++    () {
++      final archive = Archive.demo(queue.now);
++      archive.start(archive.preview(queue.now));
++      simulate(archive, Command.dispatch, queue.now);
++      simulate(archive, Command.transient, queue.now);
++      final frozen = archive.run!.items.first.body;
++      queue.capture(meeting, event);
++      queue.advance(7 * 86400);
++      expect(queue.deliveries, isEmpty);
++      expect(archive.successes.length, 164);
++      expect(archive.run!.items.first.body, same(frozen));
++    },
++  );
+ }
+diff --git a/tool/browser/webhooks.cjs b/tool/browser/webhooks.cjs
+index bf8c5a9eb236c7880d38a58875d27e04babf6459..cff187891401abcd9dbed821eb394b54827ba89f 100644
+--- a/tool/browser/webhooks.cjs
++++ b/tool/browser/webhooks.cjs
+@@ -157,6 +157,7 @@ scripts(
+   test,
+   json('auth', '0'),
+   save,
++  'Только новые записи',
+   'Receiver POST',
+   '?прежний секрет',
+   test,
+@@ -180,6 +181,7 @@ scripts(
+   '-' + save,
+   '#Без авторизации',
+   save,
++  'Только новые записи',
+   'Receiver POST',
+   '/Пароль',
+   '/Значение заголовка',
+@@ -196,6 +198,7 @@ scripts(
+   test,
+   '?HTTP 200',
+   save,
++  'Только новые записи',
+   'Receiver POST',
+   '#Basic Auth',
+   '~Логин',
+@@ -243,6 +246,7 @@ for (let i = 0; i < 8; i += 2)
+     name,
+     address,
+     save,
++  'Только новые записи',
+     trigger,
+     [i, i + 1].map((j, k) => [
+       '#' + codes[j],
+@@ -264,6 +268,7 @@ history(
+   '!Итоги',
+   '!Участники',
+   save,
++  'Только новые записи',
+   journal,
+   '/hidden',
+   again,
+@@ -283,6 +288,7 @@ route(
+   rules,
+   start,
+   save,
++  'Только новые записи',
+   type,
+   '#Готовы итоги',
+   '~Название',
+@@ -291,6 +297,7 @@ route(
+   '!ID и название',
+   '!Итоги',
+   save,
++  'Только новые записи',
+   '?Other POST',
+   trigger,
+   '#summary.ready',
+@@ -338,6 +345,7 @@ history(
+   '=n8n',
+   address,
+   save,
++  'Только новые записи',
+   journal,
+   'Отменено',
+   '?Правило удалено',
+@@ -432,7 +440,7 @@ history(
+   '+10 с',
+   '?Доставлено · n8n summary.ready',
+ );
+-const configured = [type, all, name, address, switches.slice(1), save];
++const configured = [type, all, name, address, switches.slice(1), save, 'Только новые записи'];
+ const view = ['Проверка поведения', trigger, journal];
+ scripts(
+   'record',
+@@ -583,6 +591,7 @@ history(
+   '+10 с',
+   rules,
+   '!Включить вебхук',
++  'Только новые записи',
+   journal,
+   '+10 с',
+   '?Ошибка · n8n summary.ready',
+@@ -653,6 +662,7 @@ history(
+   'Send test',
+   '?HTTP 200',
+   'Save action',
++  'New recordings only',
+   'Event log',
+   '#summary.ready',
+   'Trigger event',
+@@ -676,6 +686,7 @@ route(
+   '?Нет активных подписок',
+   rules,
+   '!Включить вебхук',
++  'Только новые записи',
+   trigger,
+   fire,
+   journal,
+@@ -719,7 +730,12 @@ history(
+   ':top',
+   '?История · 18',
+ );
+-for (const item of require('./branches.cjs').filter((x) => x.name.startsWith('webhook-'))) cases.push(item);
++for (const item of require('./branches.cjs').filter((x) => x.name.startsWith('webhook-'))) {
++  const steps = [...item.steps];
++  const index = steps.lastIndexOf(item.name === 'webhook-pause' ? '!Включить вебхук' : save);
++  if (index >= 0) steps.splice(index + 1, 0, 'Только новые записи');
++  cases.push({ ...item, steps });
++}
+ history('seed-webhooks', '+10 с', '?Доставлено · n8n summary.ready');
+ route(
+   'empty',
+@@ -824,12 +840,14 @@ scripts(
+   '-' + save,
+   edit('Название', '  Trim  '),
+   save,
++  'Только новые записи',
+   '?Trim POST',
+   type,
+   '#Готовы итоги',
+   name,
+   address,
+   save,
++  'Только новые записи',
+   '?Правила · 2',
+   '?Trim POST',
+   '?Receiver POST',
+@@ -854,6 +872,7 @@ scripts(
+   'reassign',
+   start,
+   save,
++  'Только новые записи',
+   'Receiver POST',
+   '#Готовы итоги',
+   '#Сохранён звук',
+@@ -893,6 +912,7 @@ scripts(
+   address,
+   '#503',
+   save,
++  'Только новые записи',
+   trigger,
+   '#processing.failed',
+   fire,
+@@ -905,6 +925,13 @@ scripts(
+   '+1 час',
+   '?Доставлено · Receiver',
+ );
++scripts('backfill-webhook', start, save, '?Отправить существующие записи?', '?Выбрано встреч: 116',
++  'Выбрать встречи', 'Снять все', '-Отправить 0 событий', 'Выбрать все', 'Отправить 116 событий',
++  '?Архив · Receiver', 'Пауза', 'Продолжить', 'Отменить отправку', '?осталось 0');
++scripts('backfill-script', '#Готов текст', name, '~Путь', '=/demo/test', save, '?Выбрано встреч: 142',
++  'Только новые записи', 'Отправить существующие записи…', 'Отправить 142 события', '?Архив · Receiver',
++  '%1600', 'Демо · сбой во время запуска', '?неизвестно 1', 'Отменить отправку', '%1500',
++  'Результат неизвестен · повторить', '?Файлы могли измениться', '|Повторить', '%2500', '?Успешно 1');
+ const jobs = ['light', 'dark'].flatMap((theme) =>
+   cases.map((c) => ({ ...c, theme, name: theme + '-' + c.name })),
+ );

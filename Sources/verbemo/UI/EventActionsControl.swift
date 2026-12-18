@@ -51,9 +51,34 @@ final class EventActionsControl: NSControl {
         return "\(display(script)) \(event) \(display(path))"
     }
 
+    private var statuses: [UUID: String] = [:]
+    private var links: [UUID] = []
+
+    @objc private func details(_ sender: NSButton) {
+        if links.indices.contains(sender.tag) { BackfillOffer.showDetails?(links[sender.tag]) }
+    }
+
+    @objc private func sendArchive(_ sender: NSMenuItem) {
+        guard let displayed, displayed.indices.contains(sender.tag) else { return }
+        let action = displayed[sender.tag]
+        BackfillOffer.open(parent: window, previous: action, saved: action, manual: true)
+    }
+
     func refresh() {
         let actions = EventAction.configured
-        guard displayed != actions else { return }
+        let runs = (try? BackfillRunner.shared.runs()) ?? []
+        let latest = Dictionary(grouping: runs, by: \.actionID).compactMapValues {
+            $0.first(where: \.active) ?? $0.first // Runs are newest first.
+        }
+        let current = latest.mapValues { run in
+            let status = !run.active ? localised("Finished","Завершено") :
+                run.paused ? localised("Paused","Пауза") : localised("Sending","Отправка")
+            let done = run.items.filter { $0.state != .pending && $0.state != .sending }.count
+            return "\(status) · \(done)/\(run.items.count) →"
+        }
+        guard displayed != actions || current != statuses || Set(links) != Set(latest.values.map(\.id)) else { return }
+        statuses = current
+        links.removeAll()
         displayed = actions
         for child in list.arrangedSubviews { child.removeFromSuperview() }
         let add = NSButton(title: localised("Add action", "Добавить действие"), target: self, action: #selector(openEditor(_:)))
@@ -85,7 +110,25 @@ final class EventActionsControl: NSControl {
             trash.identifier = .init("event-actions.delete")
             trash.setAccessibilityLabel(localised("Delete", "Удалить") + " «\(action.name)»")
             trash.toolTip = trash.accessibilityLabel()
-            let row = NSStackView(views: [words, SetupLayout.spacer(), toggle, trash])
+            if let run = latest[action.id], let status = statuses[action.id] {
+                let button = NSButton(title: status, target: self, action: #selector(details(_:)))
+                button.tag = links.count
+                links.append(run.id)
+                words.addArrangedSubview(button)
+            }
+            let row = NSStackView(views: [words, SetupLayout.spacer(), toggle])
+            if action.enabled {
+                let menu = NSPopUpButton(frame: .zero, pullsDown: true)
+                menu.addItem(withTitle: "…")
+                menu.setAccessibilityLabel(localised("More actions", "Другие действия") + " " + action.name)
+                let send = NSMenuItem(title: localised("Send existing recordings…", "Отправить существующие записи…"),
+                                      action: #selector(sendArchive(_:)), keyEquivalent: "")
+                send.target = self
+                send.tag = index
+                menu.menu?.addItem(send)
+                row.addArrangedSubview(menu)
+            }
+            row.addArrangedSubview(trash)
             list.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
         }
@@ -105,7 +148,9 @@ final class EventActionsControl: NSControl {
         guard var actions = displayed, actions.indices.contains(sender.tag) else { return }
         let previous = actions
         actions[sender.tag].enabled = sender.state == .on
-        if !persist(actions, replacing: previous) { sender.state = previous[sender.tag].enabled ? .on : .off }
+        if persist(actions, replacing: previous) {
+            BackfillOffer.open(parent: window, previous: previous[sender.tag], saved: actions[sender.tag])
+        } else { sender.state = previous[sender.tag].enabled ? .on : .off }
     }
 
     @objc private func deleteAction(_ sender: NSButton) {
@@ -116,6 +161,12 @@ final class EventActionsControl: NSControl {
     private func confirmDeletion(_ index: Int, actions: [EventAction], parent: NSWindow) {
         let alert = NSAlert()
         alert.messageText = localised("Delete action", "Удалить действие") + " «\(actions[index].name)»?"
+        do {
+            let count = try BackfillRunner.shared.runs().filter { $0.actionID == actions[index].id }
+                .flatMap(\.items).filter { $0.state == .pending || $0.state == .sending }.count
+            alert.informativeText = localised("Outstanding submissions: \(count). Sent data cannot be recalled.",
+                                             "Незавершённых отправок: \(count). Переданные данные вернуть нельзя.")
+        } catch { NSAlert(error: error).beginSheetModal(for: parent); return }
         alert.addButton(withTitle: localised("Cancel", "Отмена"))
         alert.addButton(withTitle: localised("Delete", "Удалить"))
         alert.beginSheetModal(for: parent) { response in
@@ -125,6 +176,7 @@ final class EventActionsControl: NSControl {
             if self.persist(updated, replacing: actions) {
                 WebhookSecrets.remove(actions[index].webhook?.credential)
                 self.closeEditor()
+                BackfillOffer.open(parent: self.window, previous: actions[index], saved: nil)
             }
         }
     }
@@ -148,7 +200,10 @@ final class EventActionsControl: NSControl {
             if initial.webhook?.credential != draft.webhook?.credential {
                 WebhookSecrets.remove(saved ? initial.webhook?.credential : draft.webhook?.credential)
             }
-            if saved { self.closeEditor() }
+            if saved {
+                self.closeEditor()
+                BackfillOffer.open(parent: parent, previous: isNew ? nil : initial, saved: draft)
+            }
             return saved
         })
         let window = NSWindow(contentViewController: NSHostingController(rootView: editor))
@@ -262,6 +317,12 @@ private struct ActionEditor: View {
                         Text(localised("Example invocation", "Пример вызова")).font(.headline)
                         Text(example(draft.script.isEmpty ? localised("<script path>", "<путь к скрипту>") : draft.script))
                             .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    }
+                    DisclosureGroup(localised("Advanced", "Дополнительно")) {
+                        Picker(localised("Archive events per second","Событий архива в секунду"), selection: $draft.backfillRate) {
+                            ForEach([1, 5, 10], id: \.self) { Text(String($0)).tag($0) }
+                            Text(localised("Unlimited","Без ограничения")).tag(0)
+                        }
                     }
                     Toggle(draft.enabled ? localised("Action enabled", "Действие включено") : localised("Action disabled", "Действие выключено"),
                            isOn: $draft.enabled).toggleStyle(.switch)

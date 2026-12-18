@@ -11,7 +11,7 @@ internal static class WebhookHistory
     internal static void Show(Window owner, VerbemoRuntime runtime)
     {
         var queue = runtime.Webhooks;
-        var dialog = new Window { Owner = owner, Title = T("Webhook deliveries","Доставка вебхуков"),
+        var dialog = new Window { Owner = owner, Title = T("Live webhooks","Новые вебхуки"),
             Width = 530, Height = 510, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         JournalStyle.ApplyDialog(dialog, runtime.Settings.InterfaceTheme);
         var body = new DockPanel { Margin = new Thickness(14) };
