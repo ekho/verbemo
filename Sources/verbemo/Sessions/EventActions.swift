@@ -6,6 +6,11 @@ struct EventAction: Codable, Equatable, Sendable {
     var events: [String]
     var enabled: Bool
     var webhook: Webhook?
+    var scriptId = UUID()
+    var backfillRate = 1
+    var id: UUID { webhook?.id ?? scriptId }
+
+    private static let migrationLock = NSRecursiveLock()
 
     static func decode(_ raw: Any?) -> [EventAction]? {
         guard let raw, JSONSerialization.isValidJSONObject(raw),
@@ -14,14 +19,32 @@ struct EventAction: Codable, Equatable, Sendable {
     }
 
     static var configured: [EventAction] {
-        guard case .parsed(let json) = Config.file() else { return [] }
-        return decode(Config.value(.eventActions, in: json)) ?? []
+        migrationLock.withLock {
+            guard case .parsed(let json) = Config.file(),
+                  var raw = Config.value(.eventActions, in: json) as? [[String: Any]],
+                  let actions = decode(raw) else { return [] }
+            var changed = false
+            for index in actions.indices where raw[index]["scriptId"] == nil {
+                raw[index]["scriptId"] = actions[index].scriptId.uuidString
+                changed = true
+            }
+            if changed && !Config.update(path: Config.Key.eventActions.path, value: raw) {
+                NSLog("Unable to persist event action IDs")
+            }
+            return actions
+        }
     }
 
     static func save(_ actions: [EventAction]) -> Bool {
         guard let data = try? JSONEncoder().encode(actions),
               let value = try? JSONSerialization.jsonObject(with: data) else { return false }
-        return Config.update(path: Config.Key.eventActions.path, value: value)
+        let removed = Set(configured.map(\.id)).subtracting(actions.map(\.id))
+        guard Config.update(path: Config.Key.eventActions.path, value: value) else { return false }
+        for id in removed {
+            do { try BackfillLedger.shared.purge(actionID: id) }
+            catch { NSLog("Unable to clear event history: %@", error.localizedDescription) }
+        }
+        return true
     }
 
     static func notify(_ event: String, in directory: URL, artifacts: URL? = nil) {
@@ -42,11 +65,13 @@ struct EventAction: Codable, Equatable, Sendable {
     }
 
     static func start(_ event: String, in directory: URL, artifacts: URL? = nil) -> Pending {
+        do { try TranscriptVersions.recordBackfillRevision(event, in: directory) }
+        catch { appendSessionLog("Unable to save event revision", to: directory, file: "transcribe.log") }
         let group = DispatchGroup()
         guard case .parsed(let config) = Config.file() else { return Pending(group: group, deadline: .now()) }
         let seconds = timeout(Config.value(.eventActionTimeout, in: config)) ?? 5
         let deadline = DispatchTime.now() + .seconds(seconds)
-        let actions = decode(Config.value(.eventActions, in: config)) ?? []
+        let actions = configured
         let logDirectory = event == "meeting.before_delete" ? Home.current.configDirectory : directory
         let logFile = event == "meeting.before_delete" ? "event-actions.log" : "transcribe.log"
         let occurrence = UUID()
@@ -83,5 +108,18 @@ struct EventAction: Codable, Equatable, Sendable {
             }
         }
         return Pending(group: group, deadline: deadline)
+    }
+}
+
+extension EventAction {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        name = try values.decode(String.self, forKey: .name)
+        script = try values.decode(String.self, forKey: .script)
+        events = try values.decode([String].self, forKey: .events)
+        enabled = try values.decode(Bool.self, forKey: .enabled)
+        webhook = try values.decodeIfPresent(Webhook.self, forKey: .webhook)
+        scriptId = try values.decodeIfPresent(UUID.self, forKey: .scriptId) ?? UUID()
+        backfillRate = try values.decodeIfPresent(Int.self, forKey: .backfillRate) ?? 1
     }
 }

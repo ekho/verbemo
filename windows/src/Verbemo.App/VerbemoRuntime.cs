@@ -91,6 +91,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
             Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(directory, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
                 Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
             Webhooks.Purge(directory);
+            PurgeSuccesses(ledger => ledger.Purge(directory));
         },
             beforeRecycle: directory => EventActions.StartAsync(Webhooks.Settings(), "meeting.before_delete", directory, Path.Combine(DataDirectory, "event-actions.log")));
         Deletions.Changed += (_, _) => SessionsChanged?.Invoke(this, EventArgs.Empty);
@@ -265,8 +266,40 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         Current = Choose(store.Load().Settings.InterfaceLanguage, CultureInfo.CurrentUICulture.Name);
         // Read again now the language is settled, so what the file's problems
         // say is said in it.
-        var load = store.Load();
+        var load = LoadActions(store);
         return new VerbemoRuntime(store, load, dataDirectory);
+    }
+
+    // Patch the raw array so migration preserves unrelated and unknown settings.
+    internal static SettingsLoad LoadActions(AppSettingsStore store, AppSettings? lastGood = null)
+    {
+        var load = store.Load(lastGood);
+        if (load.Raw?["event_actions"] is not JsonArray rows || rows.Count != load.Settings.EventActions.Count) return load;
+        var changed = false;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (rows[i] is not JsonObject row || row.Any(p => p.Key.Equals("scriptId", StringComparison.OrdinalIgnoreCase))) continue;
+            row["scriptId"] = load.Settings.EventActions[i].ScriptId;
+            changed = true;
+        }
+        if (!changed) return load;
+        var temp = store.ConfigPath + "." + Guid.NewGuid();
+        try
+        {
+            File.WriteAllText(temp, load.Raw.ToJsonString(AppSettings.JsonOptions));
+            File.Replace(temp, store.ConfigPath, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { Trace.WriteLine("Unable to persist action IDs: " + ex.Message); }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+        return load;
+    }
+
+    private void PurgeSuccesses(Action<BackfillLedger> purge)
+    {
+        try { purge(new BackfillLedger(DataDirectory)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { Trace.WriteLine("Unable to clear event history: " + ex.Message); }
     }
 
     public async Task StartAsync()
@@ -315,7 +348,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
             store.Save(next);
             settings = next;
         }
-        Apply(previous, next);
+        Apply(previous, next, explicitSave: true);
     }
 
     /// <summary>One setting by its path in the file; null puts its default back.</summary>
@@ -364,7 +397,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         {
             previous = settings;
             wasUnreadable = problems.Any(problem => problem.Unreadable);
-            var load = store.Load(settings);
+            var load = LoadActions(store, settings);
             if (JsonNode.DeepEquals(SettingsDocument.ToNode(load.Settings), SettingsDocument.ToNode(settings))
                 && load.Problems.Select(problem => problem.Explanation).SequenceEqual(problems.Select(problem => problem.Explanation)))
             { _ = Mcp.ReconcileAsync(); return; }
@@ -377,8 +410,16 @@ public sealed class VerbemoRuntime : IAsyncDisposable
             Notify("Verbemo", ConfigProblems.First(problem => problem.Unreadable).Headline, NotificationKind.Warning);
     }
 
-    private void Apply(AppSettings previous, AppSettings next)
+    internal static IEnumerable<Guid> RemovedActions(AppSettings previous, AppSettings next, bool explicitSave,
+        IReadOnlyList<ConfigProblem> warnings) =>
+        explicitSave || warnings.Count == 0
+            ? previous.EventActions.Select(a => a.Id).Except(next.EventActions.Select(a => a.Id))
+            : [];
+
+    private void Apply(AppSettings previous, AppSettings next, bool explicitSave = false)
     {
+        foreach (var removed in RemovedActions(previous, next, explicitSave, ConfigProblems))
+            PurgeSuccesses(ledger => ledger.Purge(removed));
         Mcp.Revoke();
         _ = Mcp.ReconcileAsync();
         coordinator.Policy.Update(Options(next));
@@ -606,6 +647,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         if (!processing.TryUseIdleSession(directory, () => Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(directory,
             Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin)))
             throw new InvalidOperationException(T("This recording is queued or being processed.", "Эта запись в очереди или обрабатывается."));
+        PurgeSuccesses(ledger => ledger.Purge(directory));
         SessionsChanged?.Invoke(this, EventArgs.Empty);
     }
 

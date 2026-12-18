@@ -2165,7 +2165,10 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
                 let id = try deletion.schedule(item.dir) { [weak self] result in
                     guard let self else { return }
                     switch result {
-                    case .success: self.deletionCompleted += 1
+                    case .success:
+                        self.deletionCompleted += 1
+                        do { try BackfillLedger.shared.purge(meeting: item.dir.path) }
+                        catch { self.deletionFailures.append(error.localizedDescription) }
                     case .failure(let error): self.deletionFailures.append("\(item.title ?? item.name): \(error.localizedDescription)")
                     }
                     self.updateDeletionNotice()

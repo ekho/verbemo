@@ -16,6 +16,9 @@ internal static class EventActions
 
     internal static async Task StartAsync(AppSettings settings, string code, string directory, string? logPath = null, string? artifacts = null)
     {
+        try { Core.Processing.TranscriptVersions.RecordBackfillRevision(code, directory); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { Trace.WriteLine("Unable to record event revision: " + ex.Message); }
         var clock = Stopwatch.StartNew();
         var limit = TimeSpan.FromSeconds(settings.EventActionTimeoutSeconds is >= 1 and <= 600 ? settings.EventActionTimeoutSeconds : 5);
         var targets = settings.EventActions.Where(action => action.Enabled && action.Events.Contains(code)).ToArray();

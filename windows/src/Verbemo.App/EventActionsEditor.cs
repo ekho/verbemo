@@ -37,6 +37,7 @@ internal sealed class EventActionsEditor : StackPanel
 
     private EventActionSettings[] displayed = [];
     private static bool SameAction(EventActionSettings a, EventActionSettings b) =>
+        a.Id == b.Id && a.BackfillRate == b.BackfillRate &&
         a.Webhook == b.Webhook && a.Name == b.Name && a.Script == b.Script && a.Enabled == b.Enabled && a.Events.SequenceEqual(b.Events);
 
     internal void Refresh()
@@ -54,7 +55,8 @@ internal sealed class EventActionsEditor : StackPanel
             row.Children.Add(edit);
             var toggle = Ui.Switch(action.Name);
             toggle.IsChecked = action.Enabled;
-            toggle.Click += (_, _) => Replace(action, new EventActionSettings { Name = action.Name, Webhook = action.Webhook, Script = action.Script, Events = action.Events, Enabled = toggle.IsChecked == true });
+            toggle.Click += (_, _) => Replace(action, new EventActionSettings { ScriptId = action.ScriptId, BackfillRate = action.BackfillRate,
+                Name = action.Name, Webhook = action.Webhook, Script = action.Script, Events = action.Events, Enabled = toggle.IsChecked == true });
             row.Children.Add(toggle);
             var remove = Ui.Button("🗑", () => Remove(action, Window.GetWindow(this)));
             AutomationProperties.SetName(remove, T("Delete action", "Удалить действие") + " «" + action.Name + "»");
@@ -208,7 +210,8 @@ internal sealed class EventActionsEditor : StackPanel
                 catch (System.ComponentModel.Win32Exception) { MessageBox.Show(dialog, T("Cannot save secret", "Не удалось сохранить секрет")); return; }
                 hook = hook with { Credential = key };
             }
-            if (Replace(previous, new EventActionSettings { Name = name.Text.Trim(), Webhook = hook, Script = Hook() is null ? path.Text.Trim() : "",
+            if (Replace(previous, new EventActionSettings { ScriptId = previous?.ScriptId ?? Guid.NewGuid(),
+                BackfillRate = previous?.BackfillRate ?? 1, Name = name.Text.Trim(), Webhook = hook, Script = Hook() is null ? path.Text.Trim() : "",
                 Events = choices.Where(b => b.IsChecked == true).Select(b => (string)b.Tag).ToList(), Enabled = enabled.IsChecked == true })) dialog.Close();
         }, accent: true);
         void Validate()

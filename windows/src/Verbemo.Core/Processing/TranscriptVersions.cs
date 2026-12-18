@@ -14,6 +14,70 @@ public sealed record TranscriptVersion(string Directory, string Engine, DateTime
 /// <summary>Completed transcripts remain readable when another engine is requested.</summary>
 public static class TranscriptVersions
 {
+    // A generation token survives loss of the journal and avoids hashing gigabytes of audio.
+    public static void RecordBackfillRevision(string code, string directory)
+    {
+        if (code is not ("meeting.updated" or "audio.saved")) return;
+        var path = Path.Combine(directory, "." + code + ".revision");
+        var temp = path + "." + Guid.NewGuid();
+        try
+        {
+            File.WriteAllBytes(temp, Guid.NewGuid().ToByteArray());
+            File.Move(temp, path, true);
+        }
+        finally { File.Delete(temp); }
+    }
+
+    public static string? BackfillRevision(string code, string directory, string? artifacts = null)
+    {
+        if (code == "meeting.created") return "created";
+        if (code == "speakers.ready")
+        {
+            var root = artifacts ?? directory;
+            var names = BackfillData(Path.Combine(root, "speakers.json"));
+            var data = BackfillData(Path.Combine(root, "transcript.json"));
+            List<Dictionary<string, JsonElement>> assignments = [];
+            if (data is not null)
+            {
+                using var document = JsonDocument.Parse(data);
+                if (document.RootElement.TryGetProperty("segments", out var segments) && segments.ValueKind == JsonValueKind.Array)
+                    foreach (var segment in segments.EnumerateArray())
+                        assignments.Add(segment.EnumerateObject().Where(p => p.Name is "start_ms" or "end_ms" or "speaker")
+                            .OrderBy(p => p.Name, StringComparer.Ordinal).ToDictionary(p => p.Name, p => p.Value.Clone()));
+            }
+            if (!assignments.Any(row => row.TryGetValue("speaker", out var value) && value.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrEmpty(value.GetString()))) assignments.Clear();
+            if (names is null && assignments.Count == 0) return null;
+            var labels = JsonSerializer.SerializeToUtf8Bytes(assignments);
+            return Convert.ToHexString(SHA256.HashData(labels.Concat(names ?? []).ToArray())).ToLowerInvariant();
+        }
+        var file = code switch
+        {
+            "meeting.updated" or "audio.saved" => Path.Combine(directory, "." + code + ".revision"),
+            "summary.ready" => Path.Combine(artifacts ?? directory, "summary.md"),
+            "transcript.ready" => Path.Combine(artifacts ?? directory, "transcript.json"),
+            _ => null
+        };
+        if (file is null) return null;
+        var bytes = BackfillData(file);
+        if (bytes is null) return code == "audio.saved" ? "legacy-audio" : null;
+        return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    }
+
+    private static byte[]? BackfillData(string file)
+    {
+        try
+        {
+            if ((File.GetAttributes(file) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return null;
+            var bytes = File.ReadAllBytes(file);
+            return bytes.Length == 0 ? null : bytes;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
     public const string RequestFile = "transcribe.requested";
 
     public static string ValidatedSessionRoot(string artifactDirectory)
