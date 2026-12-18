@@ -28,6 +28,10 @@ final class CalendarWatcher {
         var participants: [CalendarParticipant] = []
         var hasPersistentID = true
         var timeZoneIdentifier: String? = nil
+        var externalID: String?
+        var occurrence: Date?
+        var recurring: Bool?
+        var detached: Bool?
     }
 
     private static let matchWindow: TimeInterval = 8 * 60
@@ -198,7 +202,11 @@ final class CalendarWatcher {
                     organizer: participant.url == event.organizer?.url)
             },
             hasPersistentID: event.eventIdentifier?.isEmpty == false,
-            timeZoneIdentifier: event.timeZone?.identifier
+            timeZoneIdentifier: event.timeZone?.identifier,
+            externalID: event.calendarItemExternalIdentifier,
+            occurrence: event.occurrenceDate,
+            recurring: event.hasRecurrenceRules || event.isDetached || event.occurrenceDate != nil,
+            detached: event.isDetached
         )
     }
 

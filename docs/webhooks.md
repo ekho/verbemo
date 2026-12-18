@@ -19,15 +19,49 @@ Example with all sections selected. Each occurrence shares an event ID across ha
   "occurred_at": "2026-12-17T09:00:00Z",
   "test": true,
   "data": {
-    "metadata": {"id": "demo", "title": "Demo"},
-    "transcript": [{"start_ms": 0, "end_ms": 1000, "text": "Hello", "speaker": "me"}],
+    "metadata": {
+      "id": "demo", "title": "Demo", "meeting_id": "m_demo", "version_id": "v_demo",
+      "started_at": "2026-12-17T09:00:00Z", "duration_seconds": 1, "source": "manual",
+      "revision": "example-digest", "partial": false, "summary_stale": false,
+      "participant_assignment": "complete"
+    },
+    "calendar": {
+      "event_id": "demo", "event_id_source": "synthetic", "eventkit_external_id": null,
+      "provider": null, "provider_event_id": null, "ical_uid": null,
+      "title": "Demo", "calendar_title": "Work", "association": "confirmed",
+      "scheduled_start": "2026-12-17T09:00:00Z", "scheduled_end": "2026-12-17T09:30:00Z",
+      "time_zone": "UTC", "recurring": true, "detached": false,
+      "occurrence_date": "2026-12-17T09:00:00Z", "conference_url": null
+    },
+    "participants": [{"participant_id": "mailto:alex@example.com", "name": "Alex",
+                      "email": "alex@example.com", "organizer": true, "speaker_ids": ["me"]}],
+    "transcript": [{"segment_index": 0, "start_ms": 0, "end_ms": 1000, "text": "Hello",
+                    "speaker": "me", "speaker_name": "Alex", "participant_id": "mailto:alex@example.com"}],
     "speakers": {"me": "Alex"},
     "summary": "Demo summary"
   }
 }
 ```
 
-Only metadata is selected by default. Its ID is the meeting folder name. Transcript segments can include speaker labels. The speakers section maps labels to names. Summary is Markdown. Unselected sections are absent and unavailable selected results are null. Audio is never included. Event codes and script behaviour are described in [Configuration](configuration.md).
+Only **Metadata** is selected by default. Existing configurations keep their original disclosure settings. For a self-contained export enable all seven boxes on that action. Test requests use synthetic data. Missing sections were not selected. Unavailable artifacts are null. Audio and calendar notes are excluded. Summary is Markdown.
+
+## Joining deliveries
+
+- Enable **Metadata** and **Extended metadata** together. The original `id` is the folder name. Use MCP's `meeting_id` within one library (moving or renaming the folder changes it). `started_at` is the recorded start, null for imports with only an import date. `partial` is the stored flag when available. Otherwise interrupted, recovered or stalled recordings report true, other recorded stop reasons false and unknown states null. It does not reflect MCP query warnings.
+- Subscribe to `transcript.ready`, `speakers.ready` and `summary.ready`. Join on the same non-null `meeting_id` and `version_id`, including for archived summaries. Never attach a stale summary as current. A missing version cannot prove compatibility. A change to text, labels, timing or the diarization generation can change the version. A display-name correction can leave it unchanged.
+- Compare `revision` for equality within the same producer and selection. It hashes the selected data before adding the revision, excluding envelope IDs and timestamps. It is neither an ordering key nor the MCP library revision. Deduplicate by `delivery_id`. Retries may arrive after newer events.
+- Subscribe to `meeting.updated` for edits such as speaker corrections and calendar association changes where supported. Recompute the selected projection on receipt. There is no filesystem watcher for external transcript edits. An editor saving changed segments should emit the existing update for that version. No separate event type is required.
+- **Transcript** uses zero-based file order and milliseconds from recording start. Keep `speaker` (MCP's `speaker_id`) even without a name. **Speakers** permits names. **Invitees and emails** permits calendar identities, including IDs that may contain email addresses, and segment links. Only observed labels with a saved link to a current invitee appear in `speaker_ids`. An empty list does not prove absence. Unknown labels never imply a person. Assignment is `complete`, `incomplete` or `unknown` (including mixed tracks). Legacy `legacy-N` IDs are positional within a snapshot.
+
+## Calendar identity
+
+**Calendar and link** is independent of invitees. Without a calendar snapshot expect null and an empty invitee list. Treat candidate and missing associations as unconfirmed. Conference links can grant access. Only HTTPS links without credentials, query or fragment are eligible. Older snapshots and platforms without an EventKit source may lack provenance and recurrence fields. No live calendar lookup occurs during delivery.
+
+On macOS, [eventIdentifier](https://developer.apple.com/documentation/eventkit/ekevent/eventidentifier) is an EventKit lookup key that can change when an event moves calendars. [calendarItemExternalIdentifier](https://developer.apple.com/documentation/eventkit/ekcalendaritem/calendaritemexternalidentifier) is server-supplied, may have duplicates and is shared by occurrences. It is sent as `eventkit_external_id`. [occurrenceDate](https://developer.apple.com/documentation/eventkit/ekevent/occurrencedate) identifies the original slot even for a moved, detached occurrence. Preserve it separately from scheduled start. Floating dates require timezone context.
+
+[Google Calendar](https://developers.google.com/workspace/calendar/api/v3/reference/events) uses distinct instance IDs and a shared iCalUID. EventKit does not guarantee either mapping. Leave provider, provider_event_id and ical_uid null without independent evidence. In n8n, use the external ID only as a candidate. Require a verified calendar and series mapping plus matching originalStartTime for recurring events. If these are missing or ambiguous, leave the event unmatched. Direct provider lookup would require a separate integration.
+
+See [Configuration](configuration.md) for event codes and script behaviour.
 
 ## Recovery and privacy
 

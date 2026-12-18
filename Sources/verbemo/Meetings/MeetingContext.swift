@@ -40,6 +40,10 @@ struct MeetingContext {
     var scheduledStart: Date?
     var scheduledEnd: Date?
     var calendarEventID: String?
+    var externalID: String?
+    var occurrence: Date?
+    var recurring: Bool?
+    var detached: Bool?
     var calendarAssociation: String?
     var calendarTitle: String?
     var calendarTimeZoneIdentifier: String?
@@ -82,6 +86,10 @@ struct MeetingContext {
             calendarEventID = meeting.hasPersistentID ? meeting.id : ""
             calendarAssociation = meeting.hasPersistentID && !meeting.id.isEmpty ? "confirmed" : nil
             calendarTitle = meeting.calendarTitle
+            externalID = meeting.externalID
+            occurrence = meeting.occurrence
+            recurring = meeting.recurring
+            detached = meeting.detached
             calendarTimeZoneIdentifier = meeting.timeZoneIdentifier
             agenda = meeting.agenda
             participants = meeting.participants
@@ -121,6 +129,11 @@ struct MeetingContext {
             calendar["schema_version"] = 2
             calendar["event_id"] = calendarEventID
             calendar["association"] = calendarAssociation
+            calendar["event_id_source"] = "eventkit"
+            calendar["eventkit_external_id"] = externalID
+            calendar["occurrence_date"] = occurrence.map { ISO8601DateFormatter().string(from: $0) }
+            calendar["recurring"] = recurring
+            calendar["detached"] = detached
         }
         if let calendarTitle { calendar["calendar_title"] = calendarTitle }
         if let calendarTimeZoneIdentifier { calendar["time_zone"] = calendarTimeZoneIdentifier }
