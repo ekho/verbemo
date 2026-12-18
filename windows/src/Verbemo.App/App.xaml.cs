@@ -110,6 +110,7 @@ public partial class App : System.Windows.Application
         if (runtime.RecoveredSessionCount > 0)
             runtime.Notify("Verbemo", T($"Recovered {runtime.RecoveredSessionCount} interrupted recording(s); they will be transcribed.",
                 $"Восстановлено прерванных записей: {runtime.RecoveredSessionCount}. Они будут расшифрованы."), NotificationKind.Information);
+        runtime.Archive.Start();
         _ = runtime.StartAsync();
     }
 

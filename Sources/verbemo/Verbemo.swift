@@ -193,6 +193,7 @@ struct Run: ParsableCommand {
             "verbemo up · recordings → \(root.path) · ^C to quit\n".utf8
         ))
         WebhookQueue.shared.start()
+        BackfillWorker.shared.start()
         app.run()
         // Retained until the run loop exits: NSApp's delegate reference is
         // weak, and a deallocated one silently stops handling Dock clicks.

@@ -41,7 +41,7 @@ struct EventAction: Codable, Equatable, Sendable {
         let removed = Set(configured.map(\.id)).subtracting(actions.map(\.id))
         guard Config.update(path: Config.Key.eventActions.path, value: value) else { return false }
         for id in removed {
-            do { try BackfillLedger.shared.purge(actionID: id) }
+            do { try BackfillRunner.shared.purge(actionID: id) }
             catch { NSLog("Unable to clear event history: %@", error.localizedDescription) }
         }
         return true

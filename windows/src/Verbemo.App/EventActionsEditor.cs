@@ -84,7 +84,7 @@ internal sealed class EventActionsEditor : StackPanel
             row.Children.Add(remove);
             try
             {
-                var latest = new BackfillRunner(dataDirectory).Runs().Where(r => r.ActionId == action.Id).MaxBy(r => r.Started);
+                var latest = new BackfillRunner(dataDirectory).Runs().Where(r => r.ActionId == action.Id).MaxBy(r => (r.Active, r.Started));
                 if (latest != null)
                 {
                     var status = !latest.Active ? T("Finished","Завершено") :

@@ -67,7 +67,9 @@ final class EventActionsControl: NSControl {
     func refresh() {
         let actions = EventAction.configured
         let runs = (try? BackfillRunner.shared.runs()) ?? []
-        let latest = Dictionary(grouping: runs, by: \.actionID).compactMapValues { $0.max { $0.started < $1.started } }
+        let latest = Dictionary(grouping: runs, by: \.actionID).compactMapValues {
+            $0.first(where: \.active) ?? $0.first // Runs are newest first.
+        }
         let current = latest.mapValues { run in
             let status = !run.active ? localised("Finished","Завершено") :
                 run.paused ? localised("Paused","Пауза") : localised("Sending","Отправка")

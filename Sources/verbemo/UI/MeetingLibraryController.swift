@@ -2167,7 +2167,7 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
                     switch result {
                     case .success:
                         self.deletionCompleted += 1
-                        do { try BackfillLedger.shared.purge(meeting: item.dir.path) }
+                        do { try BackfillRunner.shared.purge(meeting: item.dir.path) }
                         catch { self.deletionFailures.append(error.localizedDescription) }
                     case .failure(let error): self.deletionFailures.append("\(item.title ?? item.name): \(error.localizedDescription)")
                     }

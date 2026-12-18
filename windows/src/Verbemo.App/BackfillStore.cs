@@ -39,6 +39,7 @@ internal sealed record BackfillRun(Guid Id, Guid ActionId, string Name, string P
     public HashSet<BackfillPause> Pauses { get; init; } = [];
     public DateTimeOffset? PausedAt { get; set; }
     public DateTimeOffset? NextAt { get; set; }
+    public bool CompletionHandled { get; set; }
     public bool Cancelled { get; set; }
     internal bool Active => Items.Any(item => item.State is BackfillState.Pending or BackfillState.Sending);
     internal bool Paused => Pauses.Count > 0;

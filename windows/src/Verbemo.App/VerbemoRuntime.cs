@@ -34,6 +34,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
 {
     internal McpController Mcp { get; }
     private readonly ConcurrentDictionary<string, ProcessingStatus> mcpProcessing = new(StringComparer.OrdinalIgnoreCase);
+    internal BackfillWorker Archive { get; }
     internal WebhookQueue Webhooks { get; }
     private readonly AppSettingsStore store;
     private readonly SessionStore sessions;
@@ -63,6 +64,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         DataDirectory = dataDirectory;
         Webhooks = new(store, dataDirectory);
         _ = Webhooks.Run(lifetime.Token);
+        Archive = new(this, lifetime.Token);
         SetupPath = Path.Combine(dataDirectory, "setup.json");
 
         TryCreateDirectory(settings.RecordingsDirectory);
@@ -91,7 +93,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
             Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(directory, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
                 Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
             Webhooks.Purge(directory);
-            PurgeSuccesses(ledger => ledger.Purge(directory));
+            PurgeBackfill(ledger => ledger.Purge(directory));
         },
             beforeRecycle: directory => EventActions.StartAsync(Webhooks.Settings(), "meeting.before_delete", directory, Path.Combine(DataDirectory, "event-actions.log")));
         Deletions.Changed += (_, _) => SessionsChanged?.Invoke(this, EventArgs.Empty);
@@ -295,10 +297,10 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         return load;
     }
 
-    private void PurgeSuccesses(Action<BackfillLedger> purge)
+    private void PurgeBackfill(Action<BackfillRunner> purge)
     {
-        try { purge(new BackfillLedger(DataDirectory)); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        try { purge(new BackfillRunner(DataDirectory)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         { Trace.WriteLine("Unable to clear event history: " + ex.Message); }
     }
 
@@ -419,7 +421,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
     private void Apply(AppSettings previous, AppSettings next, bool explicitSave = false)
     {
         foreach (var removed in RemovedActions(previous, next, explicitSave, ConfigProblems))
-            PurgeSuccesses(ledger => ledger.Purge(removed));
+            PurgeBackfill(ledger => ledger.Purge(removed));
         Mcp.Revoke();
         _ = Mcp.ReconcileAsync();
         coordinator.Policy.Update(Options(next));
@@ -647,7 +649,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         if (!processing.TryUseIdleSession(directory, () => Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(directory,
             Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin)))
             throw new InvalidOperationException(T("This recording is queued or being processed.", "Эта запись в очереди или обрабатывается."));
-        PurgeSuccesses(ledger => ledger.Purge(directory));
+        PurgeBackfill(ledger => ledger.Purge(directory));
         SessionsChanged?.Invoke(this, EventArgs.Empty);
     }
 

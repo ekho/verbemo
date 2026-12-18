@@ -27,6 +27,18 @@ struct BackfillRunner {
 
     func runs() throws -> [BackfillRun] { try Self.gate.withLock { try store.runs() } }
 
+    func read(_ id: UUID) throws -> BackfillRun { try Self.gate.withLock { try store.read(id) } }
+
+    func claimNotification(_ id: UUID, foreground: Bool) throws -> Bool {
+        try Self.gate.withLock {
+            var run = try store.read(id)
+            guard !run.active, run.completionHandled != true else { return false }
+            run.completionHandled = true
+            try store.save(run)
+            return !foreground
+        }
+    }
+
     func start(action: EventAction, preview: BackfillPreview, rate: Int? = nil,
                repeatSent: Bool = false, period: String = "") throws -> UUID {
         try Self.gate.withLock {

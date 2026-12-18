@@ -17,12 +17,14 @@ final class ApplicationWindow: NSObject, NSWindowDelegate {
     let activityBar: ActivityStatusBar
     private let toolbar = NSStackView()
     private let title = NSButton()
-    private lazy var deliveries = NSButton(title: localised("Webhooks", "Вебхуки"), target: self, action: #selector(openDeliveries))
+    private lazy var deliveries = NSButton(title: localised("Deliveries", "Отправки"), target: self, action: #selector(openDeliveries))
 
-    @objc private func openDeliveries() {
+    @objc private func openDeliveries() { showDeliveries(nil) }
+
+    private func showDeliveries(_ id: UUID?) {
         let sheet = NSWindow()
         sheet.backgroundColor = JournalStyle.paper
-        sheet.contentViewController = NSHostingController(rootView: WebhookHistory { [weak sheet] in
+        sheet.contentViewController = NSHostingController(rootView: WebhookHistory(initial: id) { [weak sheet] in
             if let sheet { sheet.sheetParent?.endSheet(sheet) }
         })
         panel.beginSheet(sheet)
@@ -118,6 +120,11 @@ final class ApplicationWindow: NSObject, NSWindowDelegate {
         panel = WorkspaceWindow(contentRect: NSRect(x: 0, y: 0, width: 1340, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
+        BackfillOffer.showDetails = { [weak self] id in
+            BackfillWorker.shared.wake(id)
+            self?.navigate(.processing, clearSearch: true)
+            self?.showDeliveries(id)
+        }
         panel.delegate = self
         panel.standardWindowButton(.miniaturizeButton)?.target = self
         panel.standardWindowButton(.miniaturizeButton)?.action = #selector(minimize)

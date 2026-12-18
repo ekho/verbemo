@@ -43,6 +43,7 @@ struct BackfillRun: Codable, Sendable, Identifiable {
     var pauses = Set<BackfillPause>()
     var pausedAt: Date?
     var nextAt: Date?
+    var completionHandled: Bool?
     var cancelled = false
     var active: Bool { items.contains { $0.state == .pending || $0.state == .sending } }
     var paused: Bool { !pauses.isEmpty }

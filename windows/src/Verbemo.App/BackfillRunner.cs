@@ -49,6 +49,20 @@ internal sealed class BackfillRunner(string root, Func<DateTimeOffset>? clock = 
 
     internal List<BackfillRun> Runs() { lock (Gate) return store.Runs(); }
 
+    internal BackfillRun Read(Guid id) { lock (Gate) return store.Read(id); }
+
+    internal bool ClaimNotification(Guid id, bool foreground)
+    {
+        lock (Gate)
+        {
+            var run = store.Read(id);
+            if (run.Active || run.CompletionHandled) return false;
+            run.CompletionHandled = true;
+            store.Save(run);
+            return !foreground;
+        }
+    }
+
     internal Guid Start(EventActionSettings action, BackfillPreview preview, int? rate = null,
         bool repeatSent = false, string period = "")
     {
