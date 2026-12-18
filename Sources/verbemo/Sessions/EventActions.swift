@@ -18,11 +18,13 @@ struct EventAction: Codable, Equatable, Sendable {
         return try? JSONDecoder().decode([EventAction].self, from: data)
     }
 
-    static var configured: [EventAction] {
+    static var configured: [EventAction] { configuration().actions }
+
+    private static func configuration() -> (actions: [EventAction], seconds: Int) {
         migrationLock.withLock {
             guard case .parsed(let json) = Config.file(),
                   var raw = Config.value(.eventActions, in: json) as? [[String: Any]],
-                  let actions = decode(raw) else { return [] }
+                  let actions = decode(raw) else { return ([], 5) }
             var changed = false
             for index in actions.indices where raw[index]["scriptId"] == nil {
                 raw[index]["scriptId"] = actions[index].scriptId.uuidString
@@ -31,7 +33,7 @@ struct EventAction: Codable, Equatable, Sendable {
             if changed && !Config.update(path: Config.Key.eventActions.path, value: raw) {
                 NSLog("Unable to persist event action IDs")
             }
-            return actions
+            return (actions, timeout(Config.value(.eventActionTimeout, in: json)) ?? 5)
         }
     }
 
@@ -85,10 +87,9 @@ struct EventAction: Codable, Equatable, Sendable {
         do { try TranscriptVersions.recordBackfillRevision(event, in: directory) }
         catch { appendSessionLog("Unable to save event revision", to: directory, file: "transcribe.log") }
         let group = DispatchGroup()
-        guard case .parsed(let config) = Config.file() else { return Pending(group: group, deadline: .now()) }
-        let seconds = timeout(Config.value(.eventActionTimeout, in: config)) ?? 5
+        // Reading settings and persisting legacy IDs must not consume the shared script timeout.
+        let (actions, seconds) = configuration()
         let deadline = DispatchTime.now() + .seconds(seconds)
-        let actions = configured
         let logDirectory = event == "meeting.before_delete" ? Home.current.configDirectory : directory
         let logFile = event == "meeting.before_delete" ? "event-actions.log" : "transcribe.log"
         let occurrence = UUID()
