@@ -6,8 +6,8 @@
 репозитория был `959feff4f901678dfe5abbc944960e4eaf259d99` и не содержит
 эти исходники. Для воспроизведения нужна именно копия прототипа.
 
-В инвентаризацию вошли 45 файлов из lib, test, tool/browser, assets, web
-и оба файла pubspec. Исключены кэши, результаты сборки, отчёты, документация
+В инвентаризацию вошли 47 файлов из lib, test, tool/browser, assets, web
+и оба файла pubspec, а также входные данные тестов из docs/configurations.csv и docs/settings-map.md. Исключены кэши, результаты сборки, остальные отчёты, документация
 и отдельные генераторы вне tool/browser. SHA-256 списка, полученного ниже,
 должен совпасть перед применением патча. Новый каталог для работы создаётся
 вне исходного checkout. Патч затрагивает десять файлов, в том числе
@@ -22,16 +22,16 @@ rsync -a --exclude=.dart_tool --exclude=.ruff_cache --exclude=.flutter-plugins-d
 cd "$work"
 find lib test tool/browser assets web -type f ! -path '*/__pycache__/*' -print |
   LC_ALL=C sort | while read -r f; do shasum -a 256 "$f"; done >source.sha256
-shasum -a 256 pubspec.yaml pubspec.lock >>source.sha256
-echo 'cf508e92247e8946264f20f816d03ecb4adc4c72cd9743f9439de4832c3c661d  source.sha256' | shasum -a 256 -c -
+shasum -a 256 pubspec.yaml pubspec.lock docs/configurations.csv docs/settings-map.md >>source.sha256
+echo 'b650e4767717c65203148d901281bc5af8a4719426a5da022653368e49377bd4  source.sha256' | shasum -a 256 -c -
 git apply --check "$patch"
 git apply "$patch"
 export PATH=/private/tmp/verbemo-sdk-wh/bin:$PATH
 flutter pub get --offline
 flutter analyze --no-fatal-infos
-flutter test
-flutter build web
-flutter build web --no-web-resources-cdn -t lib/widgetbook.dart
+flutter test --no-pub --concurrency=1
+flutter build web --no-pub -O1 --no-wasm-dry-run -o build/studio
+flutter build web --no-pub -O1 --no-wasm-dry-run --no-web-resources-cdn -t lib/widgetbook.dart
 python3 -m http.server 8754 --bind 127.0.0.1 --directory build/web
 ```
 
@@ -64,6 +64,33 @@ python3 -m http.server 8754 --bind 127.0.0.1 --directory build/web
 синтетической записи проверяются на уровне модели.
 Проверка не запускает скрипты, не отправляет вебхуки, не сохраняет секреты
 и не подтверждает работу нативных приложений или системных уведомлений.
+
+## Проверка 18 декабря 2026 года
+
+Проверен патч SHA-256 `319629fcd729058caff858b87abd8a398f7a34ac37c659a19bbcb99921d944e8`
+на macOS с Flutter 3.50.3. После `git apply --check` патч применён к отдельной
+копии исходных файлов. Содержимое всех десяти файлов побайтно совпало
+с проверенной рабочей копией.
+
+- Прошли 208 тестов Flutter, включая 12 тестов модели отправки.
+- `flutter analyze --no-pub` завершился с кодом 1. Восемь сообщений уровня
+  info об устаревших Material API совпали с восемью сообщениями исходной
+  сборки. Других замечаний нет.
+- Обе сборки JavaScript с параметрами выше прошли. Сборку WebAssembly
+  не проверяли. SHA-256 main.dart.js для Studio
+  `d00dbfa48da6ded9a0f5e9e79b13cab2f0018731aa79282b8fbbe799132ce79b`,
+  для Widgetbook `11b47ac96c48c1e79fa9745fc99acbb65b0a2847d7ca0a60f0671b5c6b7f3ff2`.
+
+### Браузер
+
+В Chrome на порту 18754 запускали копию explore.cjs с изменённым портом.
+Прошли все 164 сценария. Во всех файлах .events проверены SHA-256 Widgetbook
+и ширина 520 пикселей, по 82 сценария на каждую тему. Среди них проверка
+срока хранения, выбор и снятие всех встреч, пауза, продолжение и отмена
+вебхука, прерывание скрипта и явный повтор неизвестного результата.
+Остальные сочетания ошибок и переходов проверены тестами модели.
+Протоколы браузера хранятся во временном локальном каталоге
+`/var/folders/4v/scwck4ld5nz14y5_5g196phw0000gn/T/branches-ecUSk1`.
 
 ## Исходные SHA-256 изменяемых файлов
 
