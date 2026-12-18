@@ -456,7 +456,7 @@ index 4784a0dab33a400982c92b047f684873d219c262..0ed7afa7b8e976109957cc6fb6a43caf
 +++ b/lib/lab.dart
 @@ -309,6 +309,7 @@ extension Playground on StudioState {
      if (lab.closed || lab.manualClock && !force) return;
- 
+
      if (!force &&
 +        !editor.archives.values.any((a) => a.active) &&
          lab.countdown == 0 &&
@@ -471,7 +471,7 @@ index 4784a0dab33a400982c92b047f684873d219c262..0ed7afa7b8e976109957cc6fb6a43caf
          if (lab.update == 1)
            lab.update = lab.offline
 @@ -926,6 +928,9 @@ extension Playground on StudioState {
- 
+
    void restart() => change(() {
      lab.closed = false;
 +    for (final a in editor.archives.values.toSet()) {
@@ -584,7 +584,7 @@ index 477e037466b8dd2afb195dedb23608b9f4797976..99dc6aeb31552073b9a85ab28989e502
 +++ b/lib/webhook_ui.dart
 @@ -1,7 +1,9 @@
  part of 'studio.dart';
- 
+
  class HookEditor {
 -  bool webhook = false;
 +  bool webhook = false, enabled = true;
@@ -594,7 +594,7 @@ index 477e037466b8dd2afb195dedb23608b9f4797976..99dc6aeb31552073b9a85ab28989e502
    Webhook? saved;
    Webhook? lastSaved;
 @@ -11,6 +13,8 @@ class HookEditor {
- 
+
    void reset() {
      webhook = false;
 +    enabled = true;
@@ -691,7 +691,7 @@ index 477e037466b8dd2afb195dedb23608b9f4797976..99dc6aeb31552073b9a85ab28989e502
 +      yield archiveMenu(hookArchive(h));
      }
    }
- 
+
 @@ -582,3 +616,395 @@ extension WebhookViews on StudioState {
      ];
    }
@@ -1097,7 +1097,7 @@ index df06785c06c2f2203c05c82f9a85ada6783e7c48..c68b869b2128e5c7d3a07b73162a8a3f
  import 'dart:math';
  import 'session.dart';
 +part 'backfill.dart';
- 
+
  // Synthetic transport only. No endpoint, credential or meeting reference is
  // copied into a delivery. Store just the presence of a demo credential.
 diff --git a/test/backfill_test.dart b/test/backfill_test.dart

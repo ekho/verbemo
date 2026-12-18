@@ -218,4 +218,3 @@ resumeAfterRestart.duplicateNotifications == 0
 - [ ] Launch both native apps. Record evidence for create, decline, re-enable, manual selection, live priority, address change, pause/restart, explicit repeat, unknown outcome, deletion and completion. Check narrow windows, light/dark, keyboard, VoiceOver on macOS and Narrator on Windows. Verify localized counts and no secret leakage.
 - [ ] Record revision, host, commands, actual counts, UI evidence and gaps in the testing document. Missing Windows or Flutter evidence remains open. Loopback results do not verify a real n8n installation. Report external n8n checks only if separately authorized and performed.
 - [ ] Run `git diff --check` and commit the focused tests and docs as `test: verify backfill across native event actions`. Publication and deployment remain separate.
-
