@@ -341,6 +341,39 @@ before using this example offline.
   and `user_name` have the same purposes as on macOS.
 - `event_actions` uses the same event codes and argument order on Windows. Set the script path to an executable, a batch file, or a PowerShell script permitted by the local execution policy. The legacy `on_stop` field is ignored.
 
+## Send existing recordings to one event action
+
+On macOS and Windows, saving a new enabled action or turning one back on enables live events immediately. Choose **New recordings only** or close the offer to leave existing meetings alone. To import later, open **Settings → Event actions** and choose **Send existing recordings…** on the enabled action. An upgrade or restart never starts a new import. A previously confirmed run can resume.
+
+1. Check the recipient, subscriptions and selected webhook sections. A script gets access to the actual meeting folder. Only use scripts you trust.
+2. Choose a recording period. The default is the last 7 days. Other rolling windows cover 24 hours, 30 days or 90 days. A custom start date begins at local midnight. Only **All time** includes recordings with no known date.
+3. Expand the meeting list to search by title and exclude meetings. All eligible meetings start selected. Check the event count before confirming. One meeting with a transcript and summary sends two events if the action subscribes to both.
+4. Follow progress in **Processing**. Each action works oldest first, giving live events priority. The action’s advanced settings limit archive dispatch to 1 (default), 5 or 10 events per second or allow unlimited dispatch. Live events are exempt.
+
+Verbemo uses current completed results at first dispatch, including the last completed result during reprocessing. It never reprocesses a meeting for this operation. Existing meetings qualify for `meeting.created`. Other events require a recorded manual edit, readable audio or the corresponding ready result. Older meetings may lack evidence of a manual edit and then skip `meeting.updated`. Neither `processing.failed` nor `meeting.before_delete` is sent.
+
+### Previous deliveries and migration
+
+Existing webhooks keep their IDs. Older scripts receive persistent action IDs. Renaming or reordering an action or rotating credentials preserves its delivery history. Older installations may lack proof of success. Check the receiver for duplicates before importing those meetings.
+
+Successful live and archive deliveries leave local markers separate from the webhook journal. By default Verbemo skips a result already sent to this recipient by this action. A changed summary qualifies again without resending the unchanged transcript. A new URL, script path or wider webhook selection can make previously sent results eligible. **Send again** includes successful results and creates new delivery IDs.
+
+### Pause, cancel and retry
+
+Disabling an action skips new events and pauses queued work. Re-enabling preserves a manual pause. A changed recipient requires confirmation before remaining archive work can go there. Cancelling stops further attempts. Work already in flight can finish. Deleting a meeting or action clears its pending archive work and success markers. Neither operation retracts transmitted data.
+
+Scripts still receive the event code first and the meeting directory second. Archive calls also supply these environment variables.
+
+| Variable | Value |
+| --- | --- |
+| `VERBEMO_BACKFILL` | `1` for archive calls |
+| `VERBEMO_BACKFILL_ID` | UUID shared by the run |
+| `VERBEMO_DELIVERY_ID` | UUID of the submission, stable on retry |
+| `VERBEMO_OCCURRED_AT` | UTC time the archive event was formed |
+| `VERBEMO_MEETING_RECORDED_AT` | UTC recording time, omitted if unknown |
+
+Exit zero signals success. Script failures require manual retry. If Verbemo stopped before recording the outcome, check the script’s destination first. The script may already have run and the files may have changed. **Retry failed** excludes unknown outcomes. Retry those individually only after checking for side effects. Use the delivery ID to guard against duplicate work. See [webhook recovery and n8n](webhooks.md#archive-imports-in-n8n) for HTTP handling.
+
 ## Call integrations (macOS)
 
 The separate **KTalk integration** / **Интеграция с KTalk** settings page uses the
