@@ -9,6 +9,11 @@ using Xunit;
 
 namespace Verbemo.Live.Tests;
 
+// ApplicationWindow also installs the process-wide BackfillDialog.ShowDetails handler.
+[CollectionDefinition("EventActionEditor", DisableParallelization = true)]
+public sealed class EventActionEditorCollection { }
+
+[Collection("EventActionEditor")]
 public sealed class EventActionEditorTests
 {
     [Theory]
@@ -56,13 +61,23 @@ public sealed class EventActionEditorTests
         finally { host.Close(); }
     });
 
-    [Fact]
-    public void Saved_native_action_receives_the_edited_meeting() => ApplicationWindowTests.OnSta(() =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Saved_native_action_receives_the_edited_meeting(bool acceptArchive) => ApplicationWindowTests.OnSta(() =>
     {
         var root = Directory.CreateTempSubdirectory("verbemo-event-editor-").FullName;
         var store = new AppSettingsStore(Path.Combine(root, "config.json"), root);
         var settings = AppSettings.CreateConservative(root);
         settings.RecordingsDirectory = Path.Combine(root, "QA recordings");
+        var otherReceipt = Path.Combine(root, "other.txt");
+        if (acceptArchive)
+        {
+            var otherScript = Path.Combine(root, "other.cmd");
+            File.WriteAllText(otherScript, "@echo off\r\n>>\"%~dp0other.txt\" echo %~1\r\n");
+            settings.EventActions.Add(new EventActionSettings
+                { Name = "Other", Script = otherScript, Events = ["meeting.updated"], Enabled = true });
+        }
         File.WriteAllText(store.ConfigPath, JsonSerializer.Serialize(settings, AppSettings.JsonOptions));
         var runtime = (VerbemoRuntime)typeof(VerbemoRuntime).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
             .Single().Invoke([store, store.Load(), root]);
@@ -73,12 +88,29 @@ public sealed class EventActionEditorTests
         var advanced = new AdvancedSettings(runtime, [entry]);
         var host = new Window { Content = advanced.View, Width = 480, Height = 520, ShowInTaskbar = false };
         Exception? error = null;
+        var previousHandler = BackfillDialog.ShowDetails;
+        var opened = new List<Guid>();
         try
         {
+            if (acceptArchive)
+            {
+                runtime.Archive.Start();
+                BackfillDialog.ShowDetails = id =>
+                {
+                    opened.Add(id);
+                    runtime.Archive.Wake(id);
+                };
+            }
             host.Show();
             var existing = Directory.CreateDirectory(Path.Combine(settings.RecordingsDirectory, "older recording")).FullName;
             File.WriteAllText(Path.Combine(existing, "meta.json"), "{}");
             Verbemo.Core.Processing.TranscriptVersions.RecordBackfillRevision("meeting.updated", existing);
+            if (acceptArchive)
+            {
+                var excluded = Directory.CreateDirectory(Path.Combine(settings.RecordingsDirectory, "excluded")).FullName;
+                File.WriteAllText(Path.Combine(excluded, "meta.json"), "{}");
+                Verbemo.Core.Processing.TranscriptVersions.RecordBackfillRevision("meeting.updated", excluded);
+            }
             var add = Descendants(advanced.View).OfType<EventActionsEditor>().Single().Children.OfType<Button>().Single();
             host.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
             {
@@ -101,7 +133,8 @@ public sealed class EventActionEditorTests
             });
             add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.Null(error);
-            var saved = Assert.Single(store.Load().Settings.EventActions);
+            var actions = store.Load().Settings.EventActions;
+            var saved = Assert.Single(actions, action => action.Script == script);
             Assert.Equal(script, saved.Script);
             bool dismissed = false;
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
@@ -120,13 +153,16 @@ public sealed class EventActionEditorTests
                     if (!checklist.IsEnabled) Assert.False(buttons.Last().IsEnabled);
                     ApplicationWindowTests.Until(() => checklist.IsEnabled);
                     Assert.True(buttons.Last().IsEnabled);
-                    var meetingBox = Descendants(checklist).OfType<CheckBox>().Single();
+                    var boxes = Descendants(checklist).OfType<CheckBox>().ToList();
+                    var meetingBox = acceptArchive ? boxes.Single(b => Equals(b.Content, "excluded")) : boxes.Single();
+                    if (acceptArchive) Assert.True(boxes.Single(b => Equals(b.Content, "older recording")).IsChecked);
                     Assert.True(meetingBox.IsChecked);
                     meetingBox.IsChecked = false;
                     meetingBox.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
                     ApplicationWindowTests.Until(() => checklist.IsEnabled);
-                    Assert.False(buttons.Last().IsEnabled);
-                    buttons.Single(b => b.IsCancel).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.Equal(acceptArchive, buttons.Last().IsEnabled);
+                    var decision = acceptArchive ? buttons.Last() : buttons.Single(b => b.IsCancel);
+                    decision.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     dismissed = true;
                 }
                 catch (Exception ex) { error = ex; prompt.Close(); }
@@ -135,8 +171,26 @@ public sealed class EventActionEditorTests
             try { ApplicationWindowTests.Until(() => dismissed || error != null); }
             finally { timer.Stop(); }
             Assert.Null(error);
-            Assert.Empty(new BackfillRunner(root).Runs());
             Assert.True(saved.Enabled);
+            var runner = new BackfillRunner(root);
+            if (acceptArchive)
+            {
+                var other = Assert.Single(actions, action => action.Id != saved.Id);
+                Assert.True(other.Enabled);
+                Assert.Contains("meeting.updated", other.Events);
+                var id = Assert.Single(opened);
+                ApplicationWindowTests.Until(() => !runner.Read(id).Active);
+                var run = Assert.Single(runner.Runs());
+                Assert.Equal(saved.Id, run.ActionId);
+                var item = Assert.Single(run.Items);
+                Assert.Equal(BackfillState.Success, item.State);
+                Assert.Equal(1, item.Attempts);
+                Assert.Equal(existing, item.Key.Meeting);
+                Assert.Equal(new[] { "meeting.updated", existing }, File.ReadAllLines(receipt));
+                Assert.False(File.Exists(otherReceipt));
+                return;
+            }
+            Assert.Empty(runner.Runs());
             var meeting = Directory.CreateDirectory(Path.Combine(settings.RecordingsDirectory, "meeting one")).FullName;
             File.WriteAllText(Path.Combine(meeting, "meta.json"), "{}");
             var rename = runtime.RenameSessionAsync(meeting, "Edited title");
@@ -147,6 +201,7 @@ public sealed class EventActionEditorTests
         }
         finally
         {
+            BackfillDialog.ShowDetails = previousHandler;
             host.Close();
             advanced.Detach();
             runtime.DisposeAsync().AsTask().GetAwaiter().GetResult();
