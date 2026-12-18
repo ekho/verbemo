@@ -300,7 +300,8 @@ public sealed class SpeakerNameSettings
 }
 
 public sealed record WebhookSettings(Guid Id, string Url, bool Metadata = true, bool Transcript = false, bool Summary = false, bool Speakers = false,
-    string Auth = "none", string Field = "Authorization", Guid? Credential = null)
+    string Auth = "none", string Field = "Authorization", Guid? Credential = null,
+    bool Details = false, bool Calendar = false, bool Participants = false)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public Uri? Endpoint => Uri.TryCreate(Url, UriKind.Absolute, out var u) && u.UserInfo.Length == 0 &&

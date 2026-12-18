@@ -60,10 +60,15 @@ extension WebhookTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let now = Date()
-        var hook = Webhook(url: "https://a.invalid")
+        var hook = Webhook(url: "https://a.invalid", summary: true, details: true)
         let row = WebhookDelivery(id: UUID(), handler: hook.id, meeting: "demo", event: "summary.ready", created: now, next: now)
         let first = WebhookQueue(root: dir)
-        try first.enqueue(row, body: Data("original".utf8))
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let summary = dir.appendingPathComponent("summary.md")
+        try Data("original".utf8).write(to: summary)
+        let original = try hook.snapshot(row.event, UUID(), row.id, now, dir, dir)
+        try first.enqueue(row, body: original)
+        try Data("changed".utf8).write(to: summary)
         var action = EventAction(name: "demo", script: "", events: [row.event], enabled: true, webhook: hook)
         await first.attempt(row.id, now: now, actions: [action]) { target, _ in
             #expect(target.url == "https://a.invalid")
@@ -77,7 +82,7 @@ extension WebhookTests {
         action.webhook = hook
         await retry.attempt(row.id, now: pending.next, actions: [action]) { target, bytes in
             #expect(target.url == "https://b.invalid" && target.auth == "header")
-            #expect(bytes == Data("original".utf8))
+            #expect(bytes == original)
             return 202
         }
         #expect(retry.history.first?.state == .delivered)
@@ -180,6 +185,88 @@ struct WebhookAppearanceTests {
                 let fields = content.allDescendants.compactMap { $0 as? NSTextField }
                 #expect(fields.contains { $0.placeholderString == "URL" } == (segment == 1))
             }
+        }
+    }
+}
+
+extension WebhookTests {
+    @Test func meetingSnapshot() throws {
+        let library = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        let root = library.appendingPathComponent("call")
+        defer { try? FileManager.default.removeItem(at: library) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        func write(_ file: String, _ text: String) throws {
+            try Data(text.utf8).write(to: root.appendingPathComponent(file))
+        }
+        let hook = Webhook(transcript: true, speakers: true, details: true, calendar: true, participants: true)
+        func data(_ settings: Webhook) throws -> MCPJSON {
+            try #require(MCPJSON.parse(settings.snapshot("transcript.ready", UUID(), UUID(), Date(), root, root))["data"])
+        }
+        #expect(try data(hook)["calendar"] == .null)
+        try write("meta.json", """
+        {"title":"Call","trigger":"manual","started":"2026-01-01T10:01:00Z","duration_seconds":10,
+         "calendar":{"event_id":"local","event_id_source":"eventkit","eventkit_external_id":"series",
+         "scheduled_start":"2026-01-01T10:00:00Z","occurrence_date":"2026-01-01T09:00:00Z",
+         "recurring":true,"detached":true,"agenda":"hidden","link":"https://example.org/?pwd=hidden",
+         "participants":[{"id":"p","name":"Alex","email":"a@example.org"}]}}
+        """)
+        try write("speakers.json", """
+        {"speakers":{"me":{"name":"Alex","source":"manual","participantID":"p"},"them ?":{"name":"Guess","source":"model","participantID":"p"}}}
+        """)
+        let transcript = """
+        {"engine":"a","model":"b","created_at":"2026-01-01T10:00:00Z","segments":[
+        {"start_ms":0,"end_ms":4,"text":"Hi","speaker":"me"},{"start_ms":4,"end_ms":5,"text":"?","speaker":"them ?"}]}
+        """
+        try write("transcript.json", transcript)
+        let legacy = try JSONDecoder().decode(Webhook.self, from: JSONEncoder().encode(Webhook(transcript: true, speakers: true)))
+        let old = try data(legacy)
+        #expect(old["calendar"] == nil && old["participants"] == nil)
+        #expect(old["metadata"]?["started_at"] == nil)
+        #expect(try !String(decoding: old.encoded(), as: UTF8.self).contains("Alex"))
+        let value = try data(hook)
+        let id = MCPContract.meetingID(root: root.deletingLastPathComponent(), relative: root.lastPathComponent)
+        let meeting = try MCPLibrary.meeting(id, runtime: .init(root: root.deletingLastPathComponent()), includeArchives: false)
+        #expect(value["metadata"]?["meeting_id"] == .string(id))
+        let expectedVersion = try #require(meeting.current.id)
+        #expect(value["metadata"]?["version_id"]?.string == expectedVersion)
+        #expect(value["metadata"]?["participant_assignment"] == .string("incomplete"))
+        #expect(value["calendar"]?["provider_event_id"] == .null)
+        #expect(value["calendar"]?["occurrence_date"] != value["calendar"]?["scheduled_start"])
+        #expect(try !String(decoding: value.encoded(), as: UTF8.self).contains("hidden"))
+        let rows = try #require(value["transcript"]?.array)
+        #expect(rows[0]["speaker_name"] == .string("Alex"))
+        #expect(rows[0]["participant_id"] == .string("p"))
+        #expect(rows[1]["participant_id"] == .null && rows[1]["speaker_name"] == .null)
+        #expect(try data(hook) == value)
+        try write("speakers.json", "{}")
+        let changed = try data(hook)
+        #expect(changed["metadata"]?["revision"] != value["metadata"]?["revision"])
+        #expect(changed["metadata"]?["version_id"] == value["metadata"]?["version_id"])
+        try write("transcript.json", transcript.replacingOccurrences(of: "Hi", with: "Hello"))
+        #expect(try data(hook)["metadata"]?["version_id"] != value["metadata"]?["version_id"])
+    }
+}
+
+extension WebhookTests {
+    @Test func recurringCalendarAndIndependentConsent() throws {
+        let start = Date(timeIntervalSince1970: 3600)
+        let meeting = CalendarWatcher.Meeting(id: "local", title: "Call", start: start,
+            end: start.addingTimeInterval(600), attendees: [], link: nil, looksLikeCall: true,
+            externalID: "series", occurrence: start.addingTimeInterval(-3600), recurring: true, detached: true)
+        let calendar = try #require(MeetingContext(meeting: meeting, app: nil).metaFields["calendar"] as? [String: Any])
+        #expect(calendar["event_id_source"] as? String == "eventkit")
+        #expect(calendar["eventkit_external_id"] as? String == "series")
+        #expect(calendar["occurrence_date"] as? String == "1970-01-01T00:00:00Z")
+        #expect(calendar["scheduled_start"] as? String == "1970-01-01T01:00:00Z")
+        let path = URL(fileURLWithPath: "/")
+        for include in [false, true] {
+            let hook = Webhook(transcript: true, speakers: false, details: true, calendar: !include, participants: include)
+            let body = try hook.snapshot("summary.ready", UUID(), UUID(), Date(), path, path, test: true)
+            let data = try #require(MCPJSON.parse(body)["data"])
+            #expect((data["calendar"] != nil) == !include)
+            #expect((data["participants"] != nil) == include)
+            #expect(data["transcript"]?.array?.first?["speaker_name"] == nil)
+            #expect(String(decoding: body, as: UTF8.self).contains("alex@example.com") == include)
         }
     }
 }
