@@ -181,7 +181,7 @@ final class WebhookQueue: Sendable {
 }
 
 extension WebhookQueue {
-    private func prepare(_ item: inout BackfillItem, action: EventAction, hook: Webhook) throws -> Bool {
+    private func prepare(_ item: inout BackfillItem, action: EventAction) throws -> Bool {
         let path = URL(fileURLWithPath: item.key.meeting)
         let event = item.key.event
         guard let info = try? path.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
@@ -191,6 +191,8 @@ extension WebhookQueue {
                                                   audioAccessible: audio, historyUnknown: false, subscriptions: [event])
         guard let revision = meeting.revisions[event] else { return false }
         if item.hasBody { return true }
+        let action = action.limited(to: item.key.sections)
+        guard let hook = action.webhook else { return false }
         item.key = BackfillKey(action: action, meeting: item.key.meeting, event: event, revision: revision)
         item.body = try hook.snapshot(event, item.eventID, item.deliveryID, item.occurredAt, path, path, archive: item)
         return (try? TranscriptVersions.backfillRevision(event, in: path)) == revision
@@ -205,7 +207,7 @@ extension WebhookQueue {
             pending.contains { $0.handler == hook.id && ($0.running || $0.next <= Date()) }
         }
         guard let item = try runner.next(runID, action: action, livePending: livePending(), prepare: {
-            try prepare(&$0, action: action, hook: hook)
+            try prepare(&$0, action: action)
         }) else { return false }
         let matches: [EventAction]
         do { matches = try load().filter { $0.id == action.id } }

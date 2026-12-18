@@ -205,7 +205,7 @@ internal sealed class AdvancedSettings
     private FrameworkElement ActionEditor(SettingEntry entry)
     {
         var editor = new EventActionsEditor(() => runtime.Settings,
-            change => Ui.TryUpdate(Ui.OwnerOf(View), () => runtime.Update(target => change(target.EventActions))));
+            change => Ui.TryUpdate(Ui.OwnerOf(View), () => runtime.Update(target => change(target.EventActions))), runtime.Deletions.IsPending, runtime.DataDirectory);
         refreshers.Add(editor.Refresh);
         return editor;
     }

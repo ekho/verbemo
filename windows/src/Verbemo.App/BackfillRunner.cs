@@ -4,7 +4,7 @@ using Verbemo.Core.Configuration;
 
 namespace Verbemo.App;
 
-internal enum BackfillCommand { Pause, Resume, Disable, Enable, Cancel, Redirect, RetryFailed, Retry }
+internal enum BackfillCommand { Pause, Resume, Disable, Enable, Recipient, Cancel, Redirect, RetryFailed, Retry }
 
 internal sealed class BackfillOutcome
 {
@@ -26,6 +26,23 @@ internal sealed class BackfillRunner(string root, Func<DateTimeOffset>? clock = 
     private readonly BackfillStore store = new(root);
     private readonly BackfillLedger ledger = new(root);
     private DateTimeOffset Now => clock?.Invoke() ?? DateTimeOffset.UtcNow;
+
+    // New choices apply to future runs. A pending item can only lose sections.
+    internal static EventActionSettings Limited(EventActionSettings action, HashSet<string> sections)
+    {
+        if (action.Webhook is not { } hook) return action;
+        return new EventActionSettings
+        {
+            Name = action.Name, Events = action.Events, Enabled = action.Enabled, BackfillRate = action.BackfillRate,
+            Webhook = hook with
+            {
+                Metadata = hook.Metadata && sections.Contains("metadata"),
+                Transcript = hook.Transcript && sections.Contains("transcript"),
+                Summary = hook.Summary && sections.Contains("summary"),
+                Speakers = hook.Speakers && sections.Contains("speakers")
+            }
+        };
+    }
 
     internal bool AlreadyDelivered(BackfillItem item) =>
         item.RepeatRevision != item.Key.Revision && ledger.Contains(item.Key);
@@ -67,6 +84,7 @@ internal sealed class BackfillRunner(string root, Func<DateTimeOffset>? clock = 
                 case BackfillCommand.Resume:
                     run.Pauses.ExceptWith([BackfillPause.Manual, BackfillPause.Authorization, BackfillPause.Review]);
                     break;
+                case BackfillCommand.Recipient: run.Pauses.Add(BackfillPause.Recipient); break;
                 case BackfillCommand.Disable: run.Pauses.Add(BackfillPause.Disabled); break;
                 case BackfillCommand.Enable: run.Pauses.Remove(BackfillPause.Disabled); break;
                 case BackfillCommand.Cancel:
@@ -79,8 +97,9 @@ internal sealed class BackfillRunner(string root, Func<DateTimeOffset>? clock = 
                     }
                     break;
                 case BackfillCommand.Redirect:
-                    if (action == null || action.Id != run.ActionId || !action.BackfillSections.IsSubsetOf(run.Sections) ||
+                    if (action == null || action.Id != run.ActionId ||
                         run.Items.Any(row => row.State == BackfillState.Sending)) return run;
+                    action = Limited(action, run.Sections);
                     run.Recipient = action.RecipientFingerprint;
                     run.Pauses.Remove(BackfillPause.Recipient);
                     for (int i = 0; i < run.Items.Count; i++)
@@ -132,7 +151,7 @@ internal sealed class BackfillRunner(string root, Func<DateTimeOffset>? clock = 
             var item = run.Items.FirstOrDefault(row => row.State == BackfillState.Pending &&
                 (row.ReadyAt == null || row.ReadyAt <= now || row.Deadline <= now));
             if (item == null) return null;
-            if (action.RecipientFingerprint != item.Key.Recipient || !action.BackfillSections.IsSubsetOf(run.Sections) ||
+            if (action.RecipientFingerprint != item.Key.Recipient ||
                 (item.HasBody && !item.Key.Sections.IsSubsetOf(action.BackfillSections)))
             {
                 lock (Gate)

@@ -165,6 +165,9 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
         guard let page = pages[destination] else { preconditionFailure("Not a settings destination") }
         // Config/download observers keep pages current without a full refresh on every tab.
         if destination == .storage { refreshModels() }
+        if destination == .eventActions {
+            for row in rows { (row.control as? EventActionsControl)?.refresh() }
+        }
         if destination == .calendar { calendarSelection.refresh() }
         if destination == .summary && panel.isVisible {
             let summary = Config.summary()

@@ -234,6 +234,7 @@ internal sealed class WebhookQueue
             var meeting = BackfillMeeting.Current(path, "", item.RecordedAt, audio, false, [code]);
             if (!meeting.Revisions.TryGetValue(code, out var revision)) return false;
             if (item.HasBody) return true;
+            action = BackfillRunner.Limited(action, item.Key.Sections);
             item.Key = new(action, path, code, revision);
             item.Body = Encoding.UTF8.GetBytes(WebhookClient.Snapshot(action.Webhook!, code, item.EventId,
                 item.DeliveryId, item.OccurredAt, path, path, archive: item));

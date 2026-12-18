@@ -1,7 +1,7 @@
 import Foundation
 
 enum BackfillCommand {
-    case pause, resume, disable, enable, cancel, redirect(EventAction), retryFailed, retry(UUID)
+    case pause, resume, disable, enable, recipient, cancel, redirect(EventAction), retryFailed, retry(UUID)
 }
 
 enum BackfillOutcome: Sendable {
@@ -59,6 +59,7 @@ struct BackfillRunner {
             switch command {
             case .pause: run.pauses.insert(.manual)
             case .resume: run.pauses.subtract([.manual, .authorization, .review])
+            case .recipient: run.pauses.insert(.recipient)
             case .disable: run.pauses.insert(.disabled)
             case .enable: run.pauses.remove(.disabled)
             case .cancel:
@@ -69,8 +70,9 @@ struct BackfillRunner {
                     if run.items[i].state == .pending { run.items[i].finish(.cancelled) }
                 }
             case .redirect(let action):
-                guard action.id == run.actionID, action.backfillSections.isSubset(of: run.sections),
+                guard action.id == run.actionID,
                       !run.items.contains(where: { $0.state == .sending }) else { return run }
+                let action = action.limited(to: run.sections)
                 run.recipient = action.recipientFingerprint
                 run.pauses.remove(.recipient)
                 for i in run.items.indices where run.items[i].state == .pending {
@@ -115,7 +117,7 @@ struct BackfillRunner {
             guard action.enabled else { try transition(id, .disable); return nil }
             guard var item = run.items.first(where: { $0.state == .pending &&
                 (($0.readyAt ?? .distantPast) <= now || ($0.deadline ?? .distantFuture) <= now) }) else { return nil }
-            if action.recipientFingerprint != item.key.recipient || !action.backfillSections.isSubset(of: run.sections) ||
+            if action.recipientFingerprint != item.key.recipient ||
                 (item.hasBody && !item.key.sections.isSubset(of: action.backfillSections)) {
                 try Self.gate.withLock {
                     var current = try store.read(id)
@@ -243,5 +245,18 @@ struct BackfillRunner {
             }
             try ledger.purge(meeting: meeting)
         }
+    }
+}
+
+extension EventAction {
+    /// New choices apply to future runs. A pending item can only lose sections.
+    func limited(to sections: Set<String>) -> EventAction {
+        var copy = self
+        let allowed = backfillSections.intersection(sections)
+        copy.webhook?.metadata = allowed.contains("metadata")
+        copy.webhook?.transcript = allowed.contains("transcript")
+        copy.webhook?.summary = allowed.contains("summary")
+        copy.webhook?.speakers = allowed.contains("speakers")
+        return copy
     }
 }

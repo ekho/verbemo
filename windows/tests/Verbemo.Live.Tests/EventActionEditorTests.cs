@@ -76,6 +76,9 @@ public sealed class EventActionEditorTests
         try
         {
             host.Show();
+            var existing = Directory.CreateDirectory(Path.Combine(settings.RecordingsDirectory, "older recording")).FullName;
+            File.WriteAllText(Path.Combine(existing, "meta.json"), "{}");
+            Verbemo.Core.Processing.TranscriptVersions.RecordBackfillRevision("meeting.updated", existing);
             var add = Descendants(advanced.View).OfType<EventActionsEditor>().Single().Children.OfType<Button>().Single();
             host.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
             {
@@ -100,6 +103,40 @@ public sealed class EventActionEditorTests
             Assert.Null(error);
             var saved = Assert.Single(store.Load().Settings.EventActions);
             Assert.Equal(script, saved.Script);
+            bool dismissed = false;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+            timer.Tick += (_, _) =>
+            {
+                var prompt = host.OwnedWindows.Cast<Window>().FirstOrDefault(w => w.Title == BackfillDialog.Title);
+                if (prompt == null) return;
+                timer.Stop();
+                try
+                {
+                    var buttons = Descendants(prompt.Content).OfType<Button>().ToList();
+                    Assert.False(buttons.Last().IsEnabled);
+                    var controls = Descendants(prompt.Content).ToArray();
+                    var checklist = Assert.IsType<StackPanel>(controls.OfType<Expander>().Single().Content);
+                    controls.OfType<ComboBox>().Single().SelectedIndex = 5;
+                    if (!checklist.IsEnabled) Assert.False(buttons.Last().IsEnabled);
+                    ApplicationWindowTests.Until(() => checklist.IsEnabled);
+                    Assert.True(buttons.Last().IsEnabled);
+                    var meetingBox = Descendants(checklist).OfType<CheckBox>().Single();
+                    Assert.True(meetingBox.IsChecked);
+                    meetingBox.IsChecked = false;
+                    meetingBox.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                    ApplicationWindowTests.Until(() => checklist.IsEnabled);
+                    Assert.False(buttons.Last().IsEnabled);
+                    buttons.Single(b => b.IsCancel).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    dismissed = true;
+                }
+                catch (Exception ex) { error = ex; prompt.Close(); }
+            };
+            timer.Start();
+            try { ApplicationWindowTests.Until(() => dismissed || error != null); }
+            finally { timer.Stop(); }
+            Assert.Null(error);
+            Assert.Empty(new BackfillRunner(root).Runs());
+            Assert.True(saved.Enabled);
             var meeting = Directory.CreateDirectory(Path.Combine(settings.RecordingsDirectory, "meeting one")).FullName;
             File.WriteAllText(Path.Combine(meeting, "meta.json"), "{}");
             var rename = runtime.RenameSessionAsync(meeting, "Edited title");
