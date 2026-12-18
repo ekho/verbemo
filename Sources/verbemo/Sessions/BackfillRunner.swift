@@ -21,6 +21,10 @@ struct BackfillRunner {
         self.clock = clock
     }
 
+    func alreadyDelivered(_ item: BackfillItem) throws -> Bool {
+        try item.repeatRevision != item.key.revision && ledger.contains(item.key)
+    }
+
     func runs() throws -> [BackfillRun] { try Self.gate.withLock { try store.runs() } }
 
     func start(action: EventAction, preview: BackfillPreview, rate: Int? = nil,
@@ -84,6 +88,7 @@ struct BackfillRunner {
                     if case .retry(let target) = command {
                         guard old.deliveryID == target, [.failed, .unknown].contains(old.state) else { continue }
                     } else if old.state != .failed { continue }
+                    if old.state == .unknown, try ledger.contains(old.key) { run.items[i].repeatRevision = old.key.revision }
                     run.items[i].state = .pending
                     run.items[i].reason = nil
                     run.items[i].deadline = nil
@@ -146,7 +151,7 @@ struct BackfillRunner {
                       item.key.sections.isSubset(of: current.sections) else { throw CocoaError(.fileReadNoPermission) }
                 item.deadline = current.items[i].deadline
                 if item.state == .pending, (item.deadline ?? .distantFuture) <= time { item.finish(.failed, "expired") }
-                if item.state == .pending, item.repeatRevision != item.key.revision, try ledger.contains(item.key) {
+                if item.state == .pending, try alreadyDelivered(item) {
                     item.finish(.skipped, "delivered")
                 }
                 if item.state == .pending {
@@ -209,8 +214,9 @@ struct BackfillRunner {
             for var run in runs {
                 guard let i = run.items.firstIndex(where: { $0.state == .sending }) else { continue }
                 let row = run.items[i]
-                if row.repeatRevision == nil, try ledger.contains(row.key) { run.items[i].finish(.success) }
-                else if !run.webhook { run.items[i].finish(.unknown) }
+                // A concurrent live success cannot acknowledge a script's side effects.
+                if !run.webhook { run.items[i].finish(.unknown) }
+                else if row.repeatRevision == nil, try ledger.contains(row.key) { run.items[i].finish(.success) }
                 else if run.cancelled { run.items[i].finish(.cancelled) }
                 else { run.items[i].state = .pending }
                 try store.save(run)

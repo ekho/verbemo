@@ -64,6 +64,23 @@ struct EventAction: Codable, Equatable, Sendable {
         return number.intValue
     }
 
+    func launch(_ event: String, in directory: URL, deadline: DispatchTime, archive: BackfillItem? = nil) async throws -> Int32 {
+        var environment = ProcessInfo.processInfo.environment
+        if let archive {
+            environment["VERBEMO_BACKFILL"] = "1"
+            environment["VERBEMO_BACKFILL_ID"] = archive.runID.uuidString
+            environment["VERBEMO_DELIVERY_ID"] = archive.deliveryID.uuidString
+            environment["VERBEMO_OCCURRED_AT"] = archive.occurredAt.ISO8601Format()
+            environment["VERBEMO_MEETING_RECORDED_AT"] = archive.recordedAt?.ISO8601Format()
+        }
+        let now = DispatchTime.now()
+        guard now < deadline else { throw URLError(.timedOut) }
+        let remaining = Double(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9
+        return try await Subprocess.run(executable: script, arguments: [event, directory.path],
+            input: Data(), timeout: remaining, environment: environment, currentDirectory: directory,
+            absoluteDeadline: deadline).status
+    }
+
     static func start(_ event: String, in directory: URL, artifacts: URL? = nil) -> Pending {
         do { try TranscriptVersions.recordBackfillRevision(event, in: directory) }
         catch { appendSessionLog("Unable to save event revision", to: directory, file: "transcribe.log") }
@@ -96,14 +113,12 @@ struct EventAction: Codable, Equatable, Sendable {
             Task(priority: .utility) {
                 defer { group.leave() }
                 do {
-                    let now = DispatchTime.now()
-                    guard now < deadline else { throw URLError(.timedOut) }
-                    let remaining = Double(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9
-                    let result = try await Subprocess.run(executable: action.script,
-                        arguments: [event, directory.path], input: Data(), timeout: remaining,
-                        currentDirectory: directory, absoluteDeadline: deadline)
-                    if result.status != 0 {
-                        appendSessionLog("\(action.name) (\(event)) exited with status \(result.status)", to: logDirectory, file: logFile)
+                    let revision = try? TranscriptVersions.backfillRevision(event, in: directory, artifacts: artifacts)
+                    let status = try await action.launch(event, in: directory, deadline: deadline)
+                    if status != 0 {
+                        appendSessionLog("\(action.name) (\(event)) exited with status \(status)", to: logDirectory, file: logFile)
+                    } else if let revision {
+                        try BackfillLedger.shared.mark(BackfillKey(action: action, meeting: directory.path, event: event, revision: revision))
                     }
                 } catch {
                     let reason = (error as? URLError)?.code == .timedOut ? "timed out" : error.localizedDescription

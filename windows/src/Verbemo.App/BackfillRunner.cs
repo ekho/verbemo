@@ -27,6 +27,9 @@ internal sealed class BackfillRunner(string root, Func<DateTimeOffset>? clock = 
     private readonly BackfillLedger ledger = new(root);
     private DateTimeOffset Now => clock?.Invoke() ?? DateTimeOffset.UtcNow;
 
+    internal bool AlreadyDelivered(BackfillItem item) =>
+        item.RepeatRevision != item.Key.Revision && ledger.Contains(item.Key);
+
     internal List<BackfillRun> Runs() { lock (Gate) return store.Runs(); }
 
     internal Guid Start(EventActionSettings action, BackfillPreview preview, int? rate = null,
@@ -100,6 +103,7 @@ internal sealed class BackfillRunner(string root, Func<DateTimeOffset>? clock = 
                             if (row.DeliveryId != deliveryId || row.State is not (BackfillState.Failed or BackfillState.Unknown)) continue;
                         }
                         else if (row.State != BackfillState.Failed) continue;
+                        if (row.State == BackfillState.Unknown && ledger.Contains(row.Key)) row.RepeatRevision = row.Key.Revision;
                         row.State = BackfillState.Pending;
                         row.Reason = null;
                         row.Deadline = row.ReadyAt = null;
@@ -170,7 +174,7 @@ internal sealed class BackfillRunner(string root, Func<DateTimeOffset>? clock = 
                     throw new InvalidDataException("Invalid backfill scope");
                 item.Deadline = original.Deadline;
                 if (item.State == BackfillState.Pending && item.Deadline <= time) item.Finish(BackfillState.Failed, "expired");
-                if (item.State == BackfillState.Pending && item.RepeatRevision != item.Key.Revision && ledger.Contains(item.Key))
+                if (item.State == BackfillState.Pending && AlreadyDelivered(item))
                     item.Finish(BackfillState.Skipped, "delivered");
                 if (item.State == BackfillState.Pending)
                 {
@@ -240,8 +244,9 @@ internal sealed class BackfillRunner(string root, Func<DateTimeOffset>? clock = 
                 var row = run.Items.FirstOrDefault(item => item.State == BackfillState.Sending);
                 if (row == null) continue;
                 bool hadBody = row.HasBody;
-                if (row.RepeatRevision == null && ledger.Contains(row.Key)) row.Finish(BackfillState.Success);
-                else if (!run.Webhook) row.Finish(BackfillState.Unknown);
+                // A concurrent live success cannot acknowledge a script's side effects.
+                if (!run.Webhook) row.Finish(BackfillState.Unknown);
+                else if (row.RepeatRevision == null && ledger.Contains(row.Key)) row.Finish(BackfillState.Success);
                 else if (run.Cancelled) row.Finish(BackfillState.Cancelled);
                 else row.State = BackfillState.Pending;
                 store.Save(run);
