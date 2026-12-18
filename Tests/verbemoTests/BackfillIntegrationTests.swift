@@ -4,6 +4,44 @@ import Testing
 @testable import verbemo
 
 struct BackfillIntegrationTests {
+    @Test func interruptedScriptDoesNotRepeatSideEffect() async throws {
+        let root = Home.sandbox().url
+        let folder = root.appendingPathComponent("real folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let script = root.appendingPathComponent("run.sh")
+        let marker = folder.appendingPathComponent("marker")
+        let body = """
+        #!/bin/sh
+        echo "$1 $VERBEMO_DELIVERY_ID" >> "$2/marker"
+        """
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let action = EventAction(name: "demo", script: script.path, events: ["meeting.created"], enabled: true)
+        let now = Date()
+        let meeting = try BackfillMeeting.current(directory: folder, title: "", recordedAt: now, audioAccessible: false,
+                                                  historyUnknown: false, subscriptions: action.events)
+        let preview = BackfillSelection.preview(action: action, meetings: [meeting], now: now) { _ in false }
+        let runner = BackfillRunner(root: root)
+        let run = try runner.start(action: action, preview: preview, rate: 0)
+        let item = try #require(try runner.next(run, action: action))
+        try #require(try runner.read(run).items.first?.state == .sending)
+        let code = try await action.launch(item.key.event, in: folder, deadline: .now() + 5, archive: item)
+        try #require(code == 0)
+        let expected = "meeting.created \(item.deliveryID.uuidString)\n"
+        try #require(try String(contentsOf: marker, encoding: .utf8) == expected)
+
+        // Simulate exit after the side effect, before runner.complete records the outcome.
+        let restored = BackfillRunner(root: root)
+        try restored.recover()
+        let sent = try await BackfillScript.step(run, action: action, runner: restored, load: { [action] }) {
+            try await $0.launch($1, in: $2, deadline: .now() + 5, archive: $3)
+        }
+        #expect(!sent)
+        #expect(try restored.read(run).items.first?.state == .unknown)
+        #expect(try String(contentsOf: marker, encoding: .utf8) == expected)
+    }
+
     @Test(arguments: [false, true])
     func selectedActionOnly(loseFirstResponse: Bool) async throws {
         let root = Home.sandbox().url

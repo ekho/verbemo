@@ -10,6 +10,44 @@ namespace Verbemo.Live.Tests;
 
 public sealed class BackfillIntegrationTests
 {
+    [Fact]
+    public async Task InterruptedScriptDoesNotRepeatSideEffect()
+    {
+        var root = Directory.CreateTempSubdirectory("verbemo-script-");
+        try
+        {
+            var folder = root.CreateSubdirectory("real folder").FullName;
+            var marker = Path.Combine(folder, "marker");
+            var action = new EventActionSettings
+            {
+                Script = Path.Combine(root.FullName, "run.cmd"),
+                Events = ["meeting.created"]
+            };
+            File.WriteAllText(action.Script, """
+                @echo off
+                >>"%~2\marker" echo %~1 %VERBEMO_DELIVERY_ID%
+                """);
+            var now = DateTimeOffset.UtcNow;
+            var meeting = BackfillMeeting.Current(folder, "", now, false, false, action.Events);
+            var runner = new BackfillRunner(root.FullName);
+            var run = runner.Start(action, BackfillSelection.Preview(action, [meeting], now, _ => false), 0);
+            var item = Assert.IsType<BackfillItem>(runner.Next(run, action));
+            Assert.Equal(BackfillState.Sending, runner.Runs().Single().Items.Single().State);
+            Assert.Null(await EventActions.LaunchAsync(action, item.Key.Event, folder,
+                System.Diagnostics.Stopwatch.StartNew(), TimeSpan.FromSeconds(15), item));
+            var expected = $"meeting.created {item.DeliveryId}";
+            Assert.Equal(expected, Assert.Single(File.ReadAllLines(marker)));
+
+            // Simulate exit after the side effect, before runner.Complete records the outcome.
+            var restored = new BackfillRunner(root.FullName);
+            restored.Recover();
+            Assert.False(await BackfillScript.Step(run, action, restored, () => new AppSettings { EventActions = [action] }));
+            Assert.Equal(BackfillState.Unknown, restored.Runs().Single().Items.Single().State);
+            Assert.Equal(expected, Assert.Single(File.ReadAllLines(marker)));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
