@@ -68,22 +68,39 @@ struct BackfillStore {
     private func body(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".body") }
 
     func read(_ id: UUID) throws -> BackfillRun {
-        try JSONDecoder().decode(BackfillRun.self, from: Data(contentsOf: path(id)))
+        try secureBackfillDirectory(directory, create: false)
+        let run = try JSONDecoder().decode(BackfillRun.self, from: Data(contentsOf: path(id)))
+        guard run.id == id else { throw CocoaError(.fileReadCorruptFile) }
+        return run
     }
 
-    func runs() throws -> [BackfillRun] {
+    func runs(scrubOrphans: Bool = false) throws -> [BackfillRun] {
+        try secureBackfillDirectory(directory, create: false)
         let files: [URL]
         do { files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) }
         catch CocoaError.fileReadNoSuchFile { return [] }
-        return try files.filter { $0.pathExtension == "json" }
-            .compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) }
-            .map(read).sorted { $0.started > $1.started }
+        var runs: [BackfillRun] = []
+        var complete = true
+        for file in files where file.pathExtension == "json" {
+            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { continue }
+            do { runs.append(try read(id)) }
+            catch {
+                NSLog("Cannot read backfill manifest %@", id.uuidString)
+                complete = false
+            }
+        }
+        // A damaged run may still own a snapshot.
+        if complete && scrubOrphans { try scrub(runs) }
+        return runs.sorted { $0.started > $1.started }
     }
 
-    func snapshot(_ id: UUID) throws -> Data { try Data(contentsOf: body(id)) }
+    func snapshot(_ id: UUID) throws -> Data {
+        try secureBackfillDirectory(directory, create: false)
+        return try Data(contentsOf: body(id))
+    }
 
     func save(_ run: BackfillRun, snapshot: BackfillItem? = nil) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try secureBackfillDirectory(directory, create: true)
         if let snapshot, let data = snapshot.body {
             try data.write(to: body(snapshot.deliveryID), options: .atomic)
         }
@@ -95,7 +112,7 @@ struct BackfillStore {
         for item in run.items where item.hasBody { try discard(item.deliveryID) }
     }
 
-    func scrub(_ runs: [BackfillRun]) throws {
+    private func scrub(_ runs: [BackfillRun]) throws {
         let retained = Set(runs.flatMap(\.items).filter(\.hasBody).map(\.deliveryID))
         guard FileManager.default.fileExists(atPath: directory.path) else { return }
         for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)

@@ -210,7 +210,7 @@ internal sealed class WebhookQueue
                 Save(result);
                 if (success != null)
                 {
-                    try { ledger.Mark(success); }
+                    try { ledger.MarkLive(success, () => store.Load().Settings); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
                     { Trace.WriteLine("Unable to record successful webhook"); }
                 }

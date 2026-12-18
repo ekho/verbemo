@@ -223,8 +223,7 @@ struct BackfillRunner {
 
     func recover() throws {
         try Self.gate.withLock {
-            let runs = try store.runs()
-            try store.scrub(runs)
+            let runs = try store.runs(scrubOrphans: true)
             for var run in runs {
                 guard let i = run.items.firstIndex(where: { $0.state == .sending }) else { continue }
                 let row = run.items[i]

@@ -270,8 +270,7 @@ internal sealed class BackfillRunner(string root, Func<DateTimeOffset>? clock = 
     {
         lock (Gate)
         {
-            var runs = store.Runs();
-            store.Scrub(runs);
+            var runs = store.Runs(scrubOrphans: true);
             foreach (var run in runs)
             {
                 var row = run.Items.FirstOrDefault(item => item.State == BackfillState.Sending);

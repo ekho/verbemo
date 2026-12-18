@@ -128,7 +128,7 @@ final class WebhookQueue: Sendable {
         }
     }
 
-    func attempt(_ id: UUID, now: Date, actions: [EventAction] = EventAction.configured,
+    func attempt(_ id: UUID, now: Date, actions: [EventAction]? = nil,
                  send: @Sendable (Webhook, Data) async throws -> Int = { try await $0.post($1).0 }) async {
         let claimed = rows.withLock { items -> WebhookDelivery? in
             guard var item = items[id], !item.running, item.state == .waiting, item.next <= now else { return nil }
@@ -144,7 +144,7 @@ final class WebhookQueue: Sendable {
             return item
         }
         guard var row = claimed else { return }
-        let matches = actions.filter { $0.webhook?.id == row.handler }
+        let matches = (actions ?? EventAction.configured).filter { $0.webhook?.id == row.handler }
         if matches.count == 1, matches.first?.enabled == false {
             rows.withLock { $0[id]?.running = false }
             return
@@ -169,8 +169,10 @@ final class WebhookQueue: Sendable {
                 actual.webhook?.transcript = captured.sections.contains("transcript")
                 actual.webhook?.speakers = captured.sections.contains("speakers")
                 do {
-                    try BackfillLedger(root: root.deletingLastPathComponent()).mark(
-                        BackfillKey(action: actual, meeting: row.meeting, event: row.event, revision: captured.revision))
+                    let ledger = BackfillLedger(root: root.deletingLastPathComponent())
+                    let key = BackfillKey(action: actual, meeting: row.meeting, event: row.event, revision: captured.revision)
+                    if let actions { try ledger.markLive(key) { actions } }
+                    else { try ledger.markLive(key) }
                 } catch { NSLog("Unable to record successful webhook") }
             }
             items[id] = row

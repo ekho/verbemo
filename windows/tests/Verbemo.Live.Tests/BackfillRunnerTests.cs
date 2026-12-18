@@ -17,6 +17,22 @@ public sealed class BackfillRunnerTests : IDisposable
         new[] { "later", "first", "last" }.Select((id, i) => new BackfillMeeting(id, "", now.AddHours(i == 1 ? -2 : i - 2 + 0.5),
             new() { ["summary.ready"] = "v" })), now, _ => false, BackfillPeriod.All);
 
+    [Fact]
+    public void DamagedManifestDoesNotBlockRecoveryOrPurge()
+    {
+        var id = Runner.Start(action, Preview(action));
+        var directory = Path.Combine(root, "backfill-runs");
+        var snapshot = Path.Combine(directory, Guid.NewGuid() + ".body");
+        File.WriteAllText(snapshot, "preserve");
+        File.WriteAllText(Path.Combine(directory, Guid.NewGuid() + ".json"), "{");
+        Runner.Recover();
+        Assert.Equal(id, Assert.Single(Runner.Runs()).Id);
+        Assert.True(File.Exists(snapshot));
+        Runner.Purge(action.Id);
+        Assert.Empty(Runner.Runs());
+        Assert.True(File.Exists(snapshot));
+    }
+
     [Theory]
     [InlineData(0, 0)]
     [InlineData(1, 1000)]

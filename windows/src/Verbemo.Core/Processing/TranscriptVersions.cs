@@ -34,7 +34,15 @@ public static class TranscriptVersions
         if (code == "speakers.ready")
         {
             var root = artifacts ?? directory;
-            var names = BackfillData(Path.Combine(root, "speakers.json"));
+            SortedDictionary<string, string> names = new(StringComparer.Ordinal);
+            if (BackfillData(Path.Combine(root, "speakers.json")) is { } mapping)
+            {
+                using var speakers = JsonDocument.Parse(mapping);
+                if (speakers.RootElement.TryGetProperty("names", out var entries) && entries.ValueKind == JsonValueKind.Object)
+                    foreach (var entry in entries.EnumerateObject())
+                        if (entry.Name.Length > 0 && entry.Value.ValueKind == JsonValueKind.String &&
+                            entry.Value.GetString() is { } name && !string.IsNullOrWhiteSpace(name)) names[entry.Name] = name;
+            }
             var data = BackfillData(Path.Combine(root, "transcript.json"));
             List<Dictionary<string, JsonElement>> assignments = [];
             if (data is not null)
@@ -46,10 +54,11 @@ public static class TranscriptVersions
                             .OrderBy(p => p.Name, StringComparer.Ordinal).ToDictionary(p => p.Name, p => p.Value.Clone()));
             }
             if (!assignments.Any(row => row.TryGetValue("speaker", out var value) && value.ValueKind == JsonValueKind.String &&
-                !string.IsNullOrEmpty(value.GetString()))) assignments.Clear();
-            if (names is null && assignments.Count == 0) return null;
-            var labels = JsonSerializer.SerializeToUtf8Bytes(assignments);
-            return Convert.ToHexString(SHA256.HashData(labels.Concat(names ?? []).ToArray())).ToLowerInvariant();
+                value.GetString() is { } label && label is not ("" or "speaker" or SpeakerLabels.Me or SpeakerLabels.Them) &&
+                !SpeakerLabels.IsUnknown(label))) assignments.Clear();
+            if (names.Count == 0 && assignments.Count == 0) return null;
+            var bytesToHash = JsonSerializer.SerializeToUtf8Bytes(new { labels = assignments, names });
+            return Convert.ToHexString(SHA256.HashData(bytesToHash)).ToLowerInvariant();
         }
         var file = code switch
         {

@@ -1,6 +1,17 @@
 import CryptoKit
 import Foundation
 
+// createDirectory does not apply attributes to directories left by earlier releases.
+func secureBackfillDirectory(_ url: URL, create: Bool) throws {
+    let files = FileManager.default
+    let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+    if create { try files.createDirectory(at: url, withIntermediateDirectories: true, attributes: permissions) }
+    else if !files.fileExists(atPath: url.path) { return }
+    let attributes = try files.attributesOfItem(atPath: url.path)
+    guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw CocoaError(.fileReadNoPermission) }
+    if attributes[.posixPermissions] as? Int != 0o700 { try files.setAttributes(permissions, ofItemAtPath: url.path) }
+}
+
 extension EventAction {
     var recipientFingerprint: String {
         BackfillLedger.digest(webhook.map { "webhook:" + $0.url } ?? "script:" + script)
@@ -52,20 +63,37 @@ struct BackfillLedger: Sendable {
 
     func contains(_ key: BackfillKey) throws -> Bool {
         try Self.lock.withLock {
-            try read(path(key)).contains {
+            try secureBackfillDirectory(directory, create: false)
+            try secureBackfillDirectory(path(key).deletingLastPathComponent(), create: false)
+            return try read(path(key)).contains {
                 $0.actionID == key.actionID && $0.meeting == key.meeting && $0.recipient == key.recipient &&
                 $0.event == key.event && $0.revision == key.revision && $0.sections.isSuperset(of: key.sections)
             }
         }
     }
 
-    func mark(_ key: BackfillKey) throws {
+    func markLive(_ key: BackfillKey, actions: () -> [EventAction] = {
+        guard case .parsed(let json) = Config.file() else { return [] }
+        return EventAction.decode(Config.value(.eventActions, in: json)) ?? []
+    }) throws {
+        try mark(key) {
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: key.meeting, isDirectory: &isDirectory)
+                && isDirectory.boolValue && actions().contains { $0.id == key.actionID }
+        }
+    }
+
+    func mark(_ key: BackfillKey) throws { try mark(key) { true } }
+
+    private func mark(_ key: BackfillKey, ifCurrent: () -> Bool) throws {
         try Self.lock.withLock {
+            guard ifCurrent() else { return }
             let url = path(key)
+            try secureBackfillDirectory(directory, create: true)
+            try secureBackfillDirectory(url.deletingLastPathComponent(), create: true)
             var rows = try read(url)
             guard !rows.contains(key) else { return }
             rows.append(key)
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(rows).write(to: url, options: .atomic)
         }
     }

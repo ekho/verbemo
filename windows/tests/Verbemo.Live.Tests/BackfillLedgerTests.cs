@@ -67,6 +67,42 @@ public sealed class BackfillLedgerTests
     }
 
     [Fact]
+    public void SpeakerEvidenceAndLateLiveSuccess()
+    {
+        var root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var meeting = Directory.CreateDirectory(Path.Combine(root, "meeting")).FullName;
+            File.WriteAllText(Path.Combine(meeting, "transcript.json"), """{"segments":[{"speaker":"me"},{"speaker":"them"}]}""");
+            var speakers = Path.Combine(meeting, "speakers.json");
+            File.WriteAllText(speakers, """{"names":{}}""");
+            Assert.Null(TranscriptVersions.BackfillRevision("speakers.ready", meeting));
+            File.WriteAllText(speakers, """{"names":{"them":"Alex"}}""");
+            Assert.NotNull(TranscriptVersions.BackfillRevision("speakers.ready", meeting));
+            var ledger = new BackfillLedger(root);
+            var settings = new AppSettings();
+            foreach (var action in new EventActionSettings[] { new(), new() { Webhook = new(Guid.NewGuid(), "https://example.invalid") } })
+            {
+                var key = new BackfillKey(action, meeting, "meeting.created", "created");
+                settings.EventActions.Add(action);
+                ledger.MarkLive(key, () => settings);
+                Assert.True(ledger.Contains(key));
+                settings.EventActions.Clear();
+                ledger.Purge(action.Id);
+                ledger.MarkLive(key, () => settings);
+                Assert.False(ledger.Contains(key));
+                settings.EventActions.Add(action);
+                Directory.Delete(meeting, true);
+                ledger.Purge(meeting);
+                ledger.MarkLive(key, () => settings);
+                Assert.False(ledger.Contains(key));
+                Directory.CreateDirectory(meeting);
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public void Markers()
     {
         var root = Directory.CreateTempSubdirectory().FullName;

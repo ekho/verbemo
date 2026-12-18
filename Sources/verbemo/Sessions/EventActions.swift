@@ -118,7 +118,7 @@ struct EventAction: Codable, Equatable, Sendable {
                     if status != 0 {
                         appendSessionLog("\(action.name) (\(event)) exited with status \(status)", to: logDirectory, file: logFile)
                     } else if let revision {
-                        try BackfillLedger.shared.mark(BackfillKey(action: action, meeting: directory.path, event: event, revision: revision))
+                        try BackfillLedger.shared.markLive(BackfillKey(action: action, meeting: directory.path, event: event, revision: revision))
                     }
                 } catch {
                     let reason = (error as? URLError)?.code == .timedOut ? "timed out" : error.localizedDescription

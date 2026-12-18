@@ -34,17 +34,24 @@ enum TranscriptVersions {
         case "transcript.ready": file = (artifacts ?? directory).appendingPathComponent("transcript.json")
         case "speakers.ready":
             let root = artifacts ?? directory
-            let names = try backfillData(root.appendingPathComponent("speakers.json"))
+            var names: [String: String] = [:]
+            if let data = try backfillData(root.appendingPathComponent("speakers.json")),
+               let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let mapping = json["names"] as? [String: String] {
+                names = mapping.filter { !$0.key.isEmpty && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            }
             var assignments: [[String: Any]] = []
             if let data = try backfillData(root.appendingPathComponent("transcript.json")),
                let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                let segments = json["segments"] as? [[String: Any]],
-               segments.contains(where: { ($0["speaker"] as? String)?.isEmpty == false }) {
+               segments.contains(where: { segment in
+                   guard let label = segment["speaker"] as? String else { return false }
+                   return !["me", "them", "speaker", "", "?"].contains(label) && !label.hasSuffix(" ?")
+               }) {
                 assignments = segments.map { $0.filter { ["start_ms", "end_ms", "speaker"].contains($0.key) } }
             }
-            guard names != nil || !assignments.isEmpty else { return nil }
-            let labels = try JSONSerialization.data(withJSONObject: assignments, options: .sortedKeys)
-            return id(labels + (names ?? Data()))
+            guard !names.isEmpty || !assignments.isEmpty else { return nil }
+            return id(try JSONSerialization.data(withJSONObject: ["labels": assignments, "names": names], options: .sortedKeys))
         default: return nil
         }
         let digest = try backfillData(file).map(id)

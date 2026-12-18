@@ -40,6 +40,47 @@ struct BackfillLedgerTests {
         #expect(try first != TranscriptVersions.backfillRevision("speakers.ready", in: root))
     }
 
+    @Test func speakerEvidence() throws {
+        let root = Home.sandbox().url
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transcript = root.appendingPathComponent("transcript.json")
+        let names = root.appendingPathComponent("speakers.json")
+        try Data(#"{"segments":[{"speaker":"me"},{"speaker":"them"}]}"#.utf8).write(to: transcript)
+        try Data(#"{"names":{}}"#.utf8).write(to: names)
+        #expect(try TranscriptVersions.backfillRevision("speakers.ready", in: root) == nil)
+        try Data(#"{"names":{"them":"Alex"}}"#.utf8).write(to: names)
+        #expect(try TranscriptVersions.backfillRevision("speakers.ready", in: root) != nil)
+    }
+
+    @Test(arguments: [false, true]) func lateLiveSuccess(webhook: Bool) throws {
+        let root = Home.sandbox().url
+        let meeting = root.appendingPathComponent("meeting")
+        let files = FileManager.default
+        defer { try? files.removeItem(at: root) }
+        try files.createDirectory(at: meeting, withIntermediateDirectories: true)
+        let action = EventAction(name: "demo", script: "/tool", events: [], enabled: true,
+                                 webhook: webhook ? Webhook(url: "https://example.invalid") : nil)
+        let ledger = BackfillLedger(root: root)
+        let key = BackfillKey(action: action, meeting: meeting.path, event: "meeting.created", revision: "created")
+        try ledger.markLive(key) { [action] }
+        let directory = root.appendingPathComponent("backfill-successes")
+        for folder in [directory, directory.appendingPathComponent(action.id.uuidString)] {
+            let created = try files.attributesOfItem(atPath: folder.path)
+            #expect(created[.posixPermissions] as? Int == 0o700)
+            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+            #expect(try ledger.contains(key))
+            let restored = try files.attributesOfItem(atPath: folder.path)
+            #expect(restored[.posixPermissions] as? Int == 0o700)
+        }
+        try ledger.purge(actionID: action.id)
+        try ledger.markLive(key) { [] }
+        #expect(try !ledger.contains(key))
+        try files.removeItem(at: meeting)
+        try ledger.purge(meeting: meeting.path)
+        try ledger.markLive(key) { [action] }
+        #expect(try !ledger.contains(key))
+    }
+
     @Test func markers() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

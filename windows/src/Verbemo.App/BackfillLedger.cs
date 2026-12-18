@@ -40,6 +40,16 @@ internal sealed class BackfillLedger(string root)
         lock (Gate) return Read(Location(key)).Any(row => Covers(row, key));
     }
 
+    internal void MarkLive(BackfillKey key, Func<AppSettings>? current = null)
+    {
+        lock (Gate)
+        {
+            if (!Directory.Exists(key.Meeting)) return;
+            var settings = current?.Invoke() ?? McpProfile.Current().Store.Load().Settings;
+            if (settings.EventActions.Any(action => action.Id == key.ActionId)) Mark(key);
+        }
+    }
+
     internal void Mark(BackfillKey key)
     {
         lock (Gate)

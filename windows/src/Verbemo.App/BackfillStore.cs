@@ -67,9 +67,29 @@ internal sealed class BackfillStore(string root)
     internal BackfillRun Read(Guid id) =>
         JsonSerializer.Deserialize<BackfillRun>(File.ReadAllBytes(Manifest(id))) ?? throw new JsonException();
 
-    internal List<BackfillRun> Runs() => !Directory.Exists(directory) ? [] :
-        Directory.EnumerateFiles(directory, "*.json").Select(file => Read(Guid.Parse(Path.GetFileNameWithoutExtension(file))))
-            .OrderByDescending(run => run.Started).ToList();
+    internal List<BackfillRun> Runs(bool scrubOrphans = false)
+    {
+        if (!Directory.Exists(directory)) return [];
+        List<BackfillRun> runs = [];
+        foreach (var file in Directory.EnumerateFiles(directory, "*.json"))
+        {
+            if (!Guid.TryParse(Path.GetFileNameWithoutExtension(file), out var id)) continue;
+            try
+            {
+                var run = Read(id);
+                if (run.Id != id || run.Items is null || run.Sections is null || run.Pauses is null ||
+                    run.Items.Any(item => item?.Key?.Sections is null)) throw new JsonException();
+                runs.Add(run);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                System.Diagnostics.Trace.WriteLine($"Cannot read backfill manifest {id}");
+                scrubOrphans = false; // The damaged run may still own a snapshot.
+            }
+        }
+        if (scrubOrphans) Scrub(runs);
+        return runs.OrderByDescending(run => run.Started).ToList();
+    }
 
     internal byte[] Snapshot(Guid id) => File.ReadAllBytes(Body(id));
 
@@ -97,7 +117,7 @@ internal sealed class BackfillStore(string root)
         foreach (var item in run.Items.Where(item => item.HasBody)) Discard(item.DeliveryId);
     }
 
-    internal void Scrub(List<BackfillRun> runs)
+    private void Scrub(List<BackfillRun> runs)
     {
         if (!Directory.Exists(directory)) return;
         var retained = runs.SelectMany(run => run.Items).Where(item => item.HasBody).Select(item => item.DeliveryId).ToHashSet();

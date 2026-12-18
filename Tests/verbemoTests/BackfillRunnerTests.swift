@@ -15,6 +15,25 @@ struct BackfillRunnerTests {
         return BackfillSelection.preview(action: target, meetings: rows, now: now) { _ in false }
     }
 
+    @Test func damagedManifestDoesNotBlockRecoveryOrPurge() throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = BackfillRunner(root: root)
+        let id = try runner.start(action: action, preview: preview(action))
+        let directory = root.appendingPathComponent("backfill-runs")
+        let snapshot = directory.appendingPathComponent(UUID().uuidString + ".body")
+        try Data("preserve".utf8).write(to: snapshot)
+        try Data("{".utf8).write(to: directory.appendingPathComponent(UUID().uuidString + ".json"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        try runner.recover()
+        let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o700)
+        #expect(try runner.runs().map(\.id) == [id])
+        #expect(FileManager.default.fileExists(atPath: snapshot.path))
+        try runner.purge(actionID: action.id)
+        #expect(try runner.runs().isEmpty)
+        #expect(FileManager.default.fileExists(atPath: snapshot.path))
+    }
+
     @Test(arguments: [0, 1, 5, 10]) func claims(rate: Int) throws {
         defer { try? FileManager.default.removeItem(at: root) }
         var time = now
