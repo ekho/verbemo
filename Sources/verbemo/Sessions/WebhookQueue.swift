@@ -14,13 +14,17 @@ struct WebhookDelivery: Codable, Sendable, Identifiable, Equatable {
     var result = ""
     var state = State.waiting
     var running = false
+    var captured: BackfillKey?
+
+    static func delay(_ attempts: Int) -> TimeInterval {
+        [10, 60, 300, 1800, 3600][min(4, max(0, attempts - 1))]
+    }
 
     mutating func finish(_ code: Int, at now: Date) {
         running = false
         result = code > 0 ? "HTTP \(code)" : (code == 0 ? "Network" : "Configuration")
         if (200..<300).contains(code) { state = .delivered; return }
-        let delay = [10, 60, 300, 1800, 3600][min(4, max(0, attempts - 1))]
-        next = now.addingTimeInterval(TimeInterval(delay))
+        next = now.addingTimeInterval(Self.delay(attempts))
         if !(code == 0 || code == 408 || code == 429 || code >= 500) || next.timeIntervalSince(created) > 86400 {
             state = .failed
         }
@@ -156,11 +160,98 @@ final class WebhookQueue: Sendable {
             code = 0
         } catch { code = -1 }
         row.finish(code, at: max(now, Date()))
+        let recipient = matches.first
         rows.withLock { [row] items in
             guard items[id]?.running == true else { return }
+            if row.state == .delivered, let captured = row.captured, var actual = recipient {
+                actual.webhook?.metadata = captured.sections.contains("metadata")
+                actual.webhook?.summary = captured.sections.contains("summary")
+                actual.webhook?.transcript = captured.sections.contains("transcript")
+                actual.webhook?.speakers = captured.sections.contains("speakers")
+                do {
+                    try BackfillLedger(root: root.deletingLastPathComponent()).mark(
+                        BackfillKey(action: actual, meeting: row.meeting, event: row.event, revision: captured.revision))
+                } catch { NSLog("Unable to record successful webhook") }
+            }
             items[id] = row
             do { try write(row) }
             catch { items[id]?.result = "Storage"; items[id]?.state = .failed }
         }
+    }
+}
+
+extension WebhookQueue {
+    private func prepare(_ item: inout BackfillItem, action: EventAction, hook: Webhook) throws -> Bool {
+        let path = URL(fileURLWithPath: item.key.meeting)
+        let event = item.key.event
+        guard let info = try? path.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              info.isDirectory == true, info.isSymbolicLink != true else { return false }
+        let audio = event == "audio.saved" && SessionInventory.item(for: path)?.hasAudio == true
+        let meeting = try BackfillMeeting.current(directory: path, title: "", recordedAt: item.recordedAt,
+                                                  audioAccessible: audio, historyUnknown: false, subscriptions: [event])
+        guard let revision = meeting.revisions[event] else { return false }
+        if item.hasBody { return true }
+        item.key = BackfillKey(action: action, meeting: item.key.meeting, event: event, revision: revision)
+        item.body = try hook.snapshot(event, item.eventID, item.deliveryID, item.occurredAt, path, path, archive: item)
+        return (try? TranscriptVersions.backfillRevision(event, in: path)) == revision
+    }
+
+    @discardableResult
+    func step(_ runID: UUID, action: EventAction, runner: BackfillRunner,
+              load: () throws -> [EventAction] = { EventAction.configured },
+              send: (Webhook, Data) async throws -> (Int, TimeInterval) = { try await $0.postArchive($1) }) async throws -> Bool {
+        guard let hook = action.webhook else { return false }
+        func livePending() -> Bool {
+            pending.contains { $0.handler == hook.id && ($0.running || $0.next <= Date()) }
+        }
+        guard let item = try runner.next(runID, action: action, livePending: livePending(), prepare: {
+            try prepare(&$0, action: action, hook: hook)
+        }) else { return false }
+        let matches: [EventAction]
+        do { matches = try load().filter { $0.id == action.id } }
+        catch {
+            try runner.complete(item, .review)
+            throw error
+        }
+        guard matches.count == 1, let current = matches.first, let target = current.webhook,
+              current.enabled, current.events.contains(item.key.event),
+              current.recipientFingerprint == item.key.recipient, current.backfillSections == action.backfillSections,
+              !livePending() else {
+            try runner.complete(item, .retry(0))
+            return false
+        }
+        guard let body = item.body, target.endpoint != nil, target.validAuth else {
+            try runner.complete(item, .failure("Configuration"))
+            return true
+        }
+        // A live request may have finished while settings were being reloaded.
+        let ledger = BackfillLedger(root: root.deletingLastPathComponent())
+        if item.repeatRevision != item.key.revision {
+            let delivered: Bool
+            do { delivered = try ledger.contains(item.key) }
+            catch {
+                try runner.complete(item, .review)
+                throw error
+            }
+            if delivered {
+                try runner.complete(item, .skipped("delivered"))
+                return false
+            }
+        }
+        let delay = WebhookDelivery.delay(item.attempts)
+        let outcome: BackfillOutcome
+        do {
+            let (code, retry) = try await send(target, body)
+            switch code {
+            case 200..<300: outcome = .success
+            case 401, 403: outcome = .authorization
+            case 0, 408, 429, 500...: outcome = .retry(max(delay, retry))
+            default: outcome = .failure("HTTP \(code)")
+            }
+        } catch URLError.userAuthenticationRequired { outcome = .authorization }
+        catch URLError.badURL { outcome = .failure("Configuration") }
+        catch { outcome = .retry(delay) }
+        try runner.complete(item, outcome)
+        return true
     }
 }

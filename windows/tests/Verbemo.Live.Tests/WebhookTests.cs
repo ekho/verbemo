@@ -31,6 +31,8 @@ public sealed class WebhookTests
             Save();
             var resumed = new WebhookQueue(store, root.FullName);
             var row = Assert.Single(resumed.History());
+            var captured = Assert.IsType<BackfillKey>(row.Captured);
+            Assert.Contains("summary", captured.Sections);
             var attempt = resumed.Attempt(row);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             using var client = await listener.AcceptTcpClientAsync(timeout.Token);
@@ -46,7 +48,11 @@ public sealed class WebhookTests
             await stream.WriteAsync("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n"u8.ToArray(), timeout.Token);
             await attempt;
             Assert.Equal("delivered", Assert.Single(resumed.History()).State);
+            var ledger = new BackfillLedger(root.FullName);
+            Assert.False(ledger.Contains(captured));
+            Assert.True(ledger.Contains(captured with { Recipient = action.RecipientFingerprint }));
             Assert.True(resumed.Change(row.Id, false));
+            Assert.Equal(row.Id, Assert.Single(resumed.History()).Id);
             Assert.Equal("waiting", Assert.Single(resumed.History()).State);
             resumed.Purge(root.FullName);
             Assert.Empty(new WebhookQueue(store, root.FullName).History());

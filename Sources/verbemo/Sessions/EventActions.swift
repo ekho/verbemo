@@ -78,10 +78,14 @@ struct EventAction: Codable, Equatable, Sendable {
         let occurred = Date()
         for action in actions where action.enabled && action.events.contains(event) {
             if let hook = action.webhook {
-                let row = WebhookDelivery(id: UUID(), handler: hook.id, meeting: directory.path, event: event,
+                var row = WebhookDelivery(id: UUID(), handler: hook.id, meeting: directory.path, event: event,
                                           created: occurred, next: occurred)
                 do {
+                    let revision = try? TranscriptVersions.backfillRevision(event, in: directory, artifacts: artifacts)
                     let body = try hook.snapshot(event, occurrence, row.id, occurred, directory, artifacts ?? directory)
+                    if let revision, revision == (try? TranscriptVersions.backfillRevision(event, in: directory, artifacts: artifacts)) {
+                        row.captured = BackfillKey(action: action, meeting: directory.path, event: event, revision: revision)
+                    }
                     try WebhookQueue.shared.enqueue(row, body: body)
                 } catch {
                     appendSessionLog("Webhook snapshot could not be saved", to: logDirectory, file: logFile)
