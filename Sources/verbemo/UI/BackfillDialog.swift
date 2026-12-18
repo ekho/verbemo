@@ -141,7 +141,10 @@ private struct BackfillDialog: View {
     private var scope: String {
         guard action.webhook != nil else { return localised("Meeting folder", "Папка встречи") }
         let labels = ["metadata": localised("Metadata","Метаданные"), "summary": localised("Summary","Сводка"),
-                      "transcript": localised("Transcript","Расшифровка"), "speakers": localised("Speakers","Говорящие")]
+                      "transcript": localised("Transcript","Расшифровка"), "speakers": localised("Speakers","Говорящие"),
+                      "details": localised("Extended metadata","Подробные метаданные"),
+                      "calendar": localised("Calendar and link","Календарь и ссылка"),
+                      "participants": localised("Invitees and emails","Участники и почта")]
         let names = action.backfillSections.sorted().compactMap { labels[$0] }
         return names.isEmpty ? localised("No sections", "Без разделов") : names.joined(separator: " · ")
     }

@@ -183,6 +183,9 @@ internal sealed class EventActionsEditor : StackPanel
         var transcript = Include(T("Transcript","Расшифровка"), previous?.Webhook?.Transcript == true);
         var summary = Include(T("Summary","Сводка"), previous?.Webhook?.Summary == true);
         var speakers = Include(T("Speakers","Говорящие"), previous?.Webhook?.Speakers == true);
+        var calendar = Include(T("Calendar and link","Календарь и ссылка"), previous?.Webhook?.Calendar == true);
+        var participants = Include(T("Invitees and emails","Участники и почта"), previous?.Webhook?.Participants == true);
+        var details = Include(T("Extended metadata","Подробные метаданные"), previous?.Webhook?.Details == true);
         var modes = new[] { "none", "header", "basic" };
         var auth = new ComboBox { ItemsSource = new[] { T("None","Нет"), "Header Auth", "Basic Auth" },
             SelectedIndex = Array.IndexOf(modes, previous?.Webhook?.Auth ?? "none") };
@@ -198,7 +201,8 @@ internal sealed class EventActionsEditor : StackPanel
         var credential = previous?.Webhook?.Credential;
         WebhookSettings? Hook() => type.SelectedIndex == 1 ? new(id, url.Text.Trim(), metadata.IsChecked == true,
             transcript.IsChecked == true, summary.IsChecked == true, speakers.IsChecked == true,
-            auth.SelectedIndex < 0 ? "" : modes[auth.SelectedIndex], field.Text, credential) : null;
+            auth.SelectedIndex < 0 ? "" : modes[auth.SelectedIndex], field.Text, credential,
+            details.IsChecked == true, calendar.IsChecked == true, participants.IsChecked == true) : null;
         body.Children.Add(Ui.Title(T("Run for events","Вызывать при событиях")));
         var choices = new List<CheckBox>();
         foreach (var e in events)

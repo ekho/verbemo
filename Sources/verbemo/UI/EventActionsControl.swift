@@ -288,6 +288,12 @@ private struct ActionEditor: View {
                             Toggle(localised("Transcript", "Расшифровка"), isOn: hook.transcript)
                             Toggle(localised("Summary", "Сводка"), isOn: hook.summary)
                             Toggle(localised("Speakers", "Говорящие"), isOn: hook.speakers)
+                            Toggle(localised("Calendar and link", "Календарь и ссылка"), isOn: Binding(
+                                get: { hook.calendar.wrappedValue == true }, set: { hook.calendar.wrappedValue = $0 }))
+                            Toggle(localised("Invitees and emails", "Участники и почта"), isOn: Binding(
+                                get: { hook.participants.wrappedValue == true }, set: { hook.participants.wrappedValue = $0 }))
+                            Toggle(localised("Extended metadata", "Подробные метаданные"), isOn: Binding(
+                                get: { hook.details.wrappedValue == true }, set: { hook.details.wrappedValue = $0 }))
                         }.toggleStyle(.checkbox)
                         Text(localised("Pending deliveries will use this URL.", "Ожидающие отправки уйдут на этот адрес.")).font(.caption)
                     } else {

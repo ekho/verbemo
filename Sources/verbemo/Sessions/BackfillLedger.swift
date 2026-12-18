@@ -20,7 +20,8 @@ extension EventAction {
     var backfillSections: Set<String> {
         guard let hook = webhook else { return [] }
         return Set(["metadata": hook.metadata, "summary": hook.summary, "transcript": hook.transcript,
-                    "speakers": hook.speakers].compactMap { $1 ? $0 : nil })
+                    "speakers": hook.speakers, "details": hook.metadata && hook.details == true,
+                    "calendar": hook.calendar == true, "participants": hook.participants == true].compactMap { $1 ? $0 : nil })
     }
 }
 

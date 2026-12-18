@@ -18,6 +18,19 @@ public sealed class BackfillWebhookTests : IDisposable
     private EventActionSettings Action => new() { Events = ["summary.ready"], Webhook = hook };
     public void Dispose() => Directory.Delete(root, true);
 
+    [Fact]
+    public void PendingConsentDoesNotExpand()
+    {
+        var action = Action;
+        var original = action.BackfillSections;
+        action.Webhook = hook with { Details = true, Calendar = true, Participants = true };
+        Assert.True(action.BackfillSections.Except(original).ToHashSet().SetEquals(["details", "calendar", "participants"]));
+        Assert.True(BackfillRunner.Limited(action, original).BackfillSections.SetEquals(original));
+        Assert.True(BackfillRunner.Limited(action, ["calendar"]).BackfillSections.SetEquals(["calendar"]));
+        action.Webhook = action.Webhook with { Metadata = false };
+        Assert.DoesNotContain("details", action.BackfillSections);
+    }
+
     private Guid Start(bool repeat = false)
     {
         File.WriteAllText(Path.Combine(root, "summary.md"), "first");

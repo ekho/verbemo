@@ -39,7 +39,10 @@ internal sealed class BackfillRunner(string root, Func<DateTimeOffset>? clock = 
                 Metadata = hook.Metadata && sections.Contains("metadata"),
                 Transcript = hook.Transcript && sections.Contains("transcript"),
                 Summary = hook.Summary && sections.Contains("summary"),
-                Speakers = hook.Speakers && sections.Contains("speakers")
+                Speakers = hook.Speakers && sections.Contains("speakers"),
+                Details = hook.Metadata && sections.Contains("metadata") && hook.Details && sections.Contains("details"),
+                Calendar = hook.Calendar && sections.Contains("calendar"),
+                Participants = hook.Participants && sections.Contains("participants")
             }
         };
     }

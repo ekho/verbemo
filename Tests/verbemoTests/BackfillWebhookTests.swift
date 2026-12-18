@@ -6,6 +6,19 @@ struct BackfillWebhookTests {
     let root = Home.sandbox().url
     let hook = Webhook(url: "https://example.invalid", summary: true)
 
+    @Test func pendingConsentDoesNotExpand() {
+        var action = EventAction(name: "demo", script: "", events: ["summary.ready"], enabled: true, webhook: hook)
+        let original = action.backfillSections
+        action.webhook?.details = true
+        action.webhook?.calendar = true
+        action.webhook?.participants = true
+        #expect(action.backfillSections.subtracting(original) == ["details", "calendar", "participants"])
+        #expect(action.limited(to: original).backfillSections == original)
+        #expect(action.limited(to: ["calendar"]).backfillSections == ["calendar"])
+        action.webhook?.metadata = false
+        #expect(!action.backfillSections.contains("details"))
+    }
+
     @Test func retryAfter() {
         #expect(Webhook.retryAfter("120") == 120)
         #expect(Webhook.retryAfter("Thu, 01 Jan 1970 00:02:00 GMT", now: Date(timeIntervalSince1970: 0)) == 120)

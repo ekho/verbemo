@@ -268,6 +268,9 @@ extension EventAction {
         copy.webhook?.transcript = allowed.contains("transcript")
         copy.webhook?.summary = allowed.contains("summary")
         copy.webhook?.speakers = allowed.contains("speakers")
+        copy.webhook?.details = allowed.contains("metadata") && allowed.contains("details")
+        copy.webhook?.calendar = allowed.contains("calendar")
+        copy.webhook?.participants = allowed.contains("participants")
         return copy
     }
 }

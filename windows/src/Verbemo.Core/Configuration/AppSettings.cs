@@ -300,7 +300,8 @@ public sealed class SpeakerNameSettings
 }
 
 public sealed record WebhookSettings(Guid Id, string Url, bool Metadata = true, bool Transcript = false, bool Summary = false, bool Speakers = false,
-    string Auth = "none", string Field = "Authorization", Guid? Credential = null)
+    string Auth = "none", string Field = "Authorization", Guid? Credential = null,
+    bool Details = false, bool Calendar = false, bool Participants = false)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public Uri? Endpoint => Uri.TryCreate(Url, UriKind.Absolute, out var u) && u.UserInfo.Length == 0 &&
@@ -326,6 +327,9 @@ public sealed class EventActionSettings
                 if (hook.Transcript) sections.Add("transcript");
                 if (hook.Speakers) sections.Add("speakers");
                 if (hook.Summary) sections.Add("summary");
+                if (hook.Metadata && hook.Details) sections.Add("details");
+                if (hook.Calendar) sections.Add("calendar");
+                if (hook.Participants) sections.Add("participants");
             }
             return sections;
         }

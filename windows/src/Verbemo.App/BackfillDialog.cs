@@ -128,7 +128,10 @@ internal static class BackfillDialog
         body.Children.Add(Ui.Detail(action.Webhook?.Url ?? action.Script));
         var sections = action.BackfillSections.Select(s => s switch {
             "metadata" => T("Metadata", "Метаданные"), "summary" => T("Summary", "Сводка"),
-            "transcript" => T("Transcript", "Расшифровка"), _ => T("Speakers", "Говорящие") });
+            "transcript" => T("Transcript", "Расшифровка"), "speakers" => T("Speakers", "Говорящие"),
+            "details" => T("Extended metadata", "Подробные метаданные"),
+            "calendar" => T("Calendar and link", "Календарь и ссылка"),
+            "participants" => T("Invitees and emails", "Участники и почта"), _ => s });
         body.Children.Add(Ui.Detail(action.Webhook == null ? T("Meeting folder", "Папка встречи") :
             string.Join(" · ", sections.DefaultIfEmpty(T("No sections", "Без разделов")))));
         string[] labels = [T("24 hours","24 часа"), T("7 days","7 дней"), T("30 days","30 дней"),

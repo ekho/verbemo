@@ -38,6 +38,10 @@ struct Webhook: Codable, Equatable, Sendable {
     var transcript = false
     var speakers = false
     var summary = false
+    // Missing keys in previously saved actions must stay off.
+    var details: Bool?
+    var calendar: Bool?
+    var participants: Bool?
 
     func snapshot(_ event: String, _ occurrence: UUID, _ delivery: UUID, _ date: Date,
                   _ directory: URL, _ artifacts: URL, test: Bool = false, archive: BackfillItem? = nil) throws -> Data {
@@ -52,24 +56,89 @@ struct Webhook: Codable, Equatable, Sendable {
             guard let data = read(root, name) else { return [:] }
             return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         }
+        let extended = (metadata && details == true) || calendar == true || participants == true
+        let saved = object(directory, "meta.json")
+        let meta = saved.isEmpty && extended ? object(directory, ".recording.json") : saved
+        let rawCalendar = test ? Webhook.demoCalendar : meta["calendar"] as? [String: Any]
+        let people = rawCalendar.flatMap(MeetingCalendarMetadata.init)?.participants ?? []
+        let ids = Set(people.map(\.id))
+        let bytes = transcript || extended ? read(artifacts, "transcript.json") : nil
+        let document = bytes.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let segments = test ? [["start_ms": 0, "end_ms": 1000, "text": "Hello", "speaker": "me"]] :
+            document?["segments"] as? [[String: Any]]
+        let namesFile = speakers || extended ? object(artifacts, "speakers.json") : [:]
+        var names = namesFile["names"] as? [String: String]
+        var links = namesFile["participantIds"] as? [String: String] ?? [:]
+        if extended, let entries = namesFile["speakers"] as? [String: [String: Any]] {
+            var display = names ?? [:]
+            for (label, entry) in entries {
+                display[label] = display[label] ?? entry["name"] as? String
+                links[label] = links[label] ?? entry["participantID"] as? String ?? entry["participant_id"] as? String
+            }
+            names = display
+        }
+        if test { names = ["me": "Alex"]; links = ["me": "mailto:alex@example.com"] }
+        let labels = segments?.map { $0["speaker"] as? String ?? "" } ?? []
+        func known(_ label: String) -> Bool {
+            !label.isEmpty && label != "?" && !label.hasSuffix(" ?")
+        }
+        let observed = Set(labels.filter(known))
+        links = links.filter { observed.contains($0.key) && ids.contains($0.value) }
         var data: [String: Any] = [:]
-        if metadata {
-            let title = object(directory, "meta.json")["title"] as? String
-            data["metadata"] = ["id": test ? "demo" : directory.lastPathComponent,
-                                "title": test ? "Demo" : title ?? directory.lastPathComponent]
+        if calendar == true { data["calendar"] = rawCalendar.map(Self.calendarFields) as Any? ?? NSNull() }
+        if participants == true {
+            data["participants"] = people.map { person -> [String: Any] in
+                ["participant_id": person.id, "name": person.name, "email": person.email as Any,
+                 "organizer": person.organizer as Any, "speaker_ids": links.filter { $0.value == person.id }.keys.sorted()]
+            }
         }
         if transcript {
-            let segments = object(artifacts, "transcript.json")["segments"] as? [[String: Any]]
-            data["transcript"] = segments?.map { $0.filter { ["start_ms", "end_ms", "text", "speaker"].contains($0.key) } } as Any? ?? NSNull()
-            if test { data["transcript"] = [["start_ms": 0, "end_ms": 1000, "text": "Hello", "speaker": "me"]] }
+            data["transcript"] = segments?.enumerated().map { index, segment -> [String: Any] in
+                var row = segment.filter { ["start_ms", "end_ms", "text", "speaker"].contains($0.key) }
+                let label = labels[index]
+                row["segment_index"] = index
+                if speakers { row["speaker_name"] = (known(label) ? names?[label] : nil) as Any }
+                if participants == true { row["participant_id"] = links[label] as Any }
+                return row
+            } as Any? ?? NSNull()
         }
         if summary {
             let text = read(artifacts, "summary.md").flatMap { String(data: $0, encoding: .utf8) }
             data["summary"] = test ? "Demo summary" : (text as Any? ?? NSNull())
         }
-        if speakers {
-            let names = object(artifacts, "speakers.json")["names"] as? [String: String]
-            data["speakers"] = test ? ["me": "Alex"] : (names as Any? ?? NSNull())
+        if speakers { data["speakers"] = names as Any? ?? NSNull() }
+        if metadata {
+            let id = test ? "demo" : directory.lastPathComponent
+            var fields: [String: Any] = ["id": id, "title": test ? "Demo" : saved["title"] as? String ?? id]
+            if details == true {
+                var version: String?
+                // Only attach a version when MCP inspected the exact bytes projected above.
+                if let bytes, let file = try? MCPFiles.Directory.root(artifacts).file("transcript.json"),
+                   let parsed = try? MCPTextArtifacts.Transcript(file: file, check: {}),
+                   parsed.rawHash == MCPContract.hash(bytes) {
+                    version = try? parsed.versionID(timeline: read(artifacts, "diarization.json"))
+                }
+                let source = meta["trigger"] as? String
+                let start = meta["started"] as? String
+                let uncertain = labels.isEmpty || labels.contains("them") || labels.contains("speaker")
+                let complete = labels.allSatisfy { links[$0] != nil }
+                let versionMeta = directory == artifacts ? meta : object(artifacts, "meta.json")
+                fields["meeting_id"] = test ? "m_demo" : MCPContract.meetingID(root: directory.deletingLastPathComponent(), relative: id)
+                fields["version_id"] = (test ? "v_demo" : version) as Any
+                fields["source"] = (test ? "manual" : source) as Any
+                fields["started_at"] = (test ? "2026-12-17T09:00:00Z" : source == "import" ? nil : start.flatMap { MCPContract.date($0) == nil ? nil : $0 }) as Any
+                fields["duration_seconds"] = (test ? 1 : meta["duration_seconds"] as? NSNumber) as Any
+                let reason = meta["stop_reason"] as? String
+                let interrupted = reason == "interrupted" || reason == "recovered-after-crash" ||
+                    meta["recovered"] as? Bool == true || (meta["stalled_tracks"] as? [String])?.isEmpty == false
+                let partial = meta["partial"] as? Bool ?? (interrupted ? true : reason == nil ? nil : false)
+                fields["partial"] = (test ? false : partial) as Any
+                fields["summary_stale"] = versionMeta["summary_stale"] as? Bool ?? false
+                fields["participant_assignment"] = uncertain ? "unknown" : complete ? "complete" : "incomplete"
+                data["metadata"] = fields
+                fields["revision"] = MCPContract.hash(try JSONSerialization.data(withJSONObject: data, options: [.sortedKeys]))
+            }
+            data["metadata"] = fields
         }
         var payload: [String: Any] = [
             "schema_version": 1, "event_id": occurrence.uuidString.lowercased(),
@@ -137,5 +206,32 @@ struct Webhook: Codable, Equatable, Sendable {
             }
         }
         return (http.statusCode, text, 0)
+    }
+}
+
+private extension Webhook {
+    static var demoCalendar: [String: Any] { [
+        "event_id": "demo", "event_id_source": "synthetic", "association": "confirmed",
+        "title": "Demo", "calendar_title": "Work", "time_zone": "UTC",
+        "scheduled_start": "2026-12-17T09:00:00Z", "scheduled_end": "2026-12-17T09:30:00Z",
+        "recurring": true, "occurrence_date": "2026-12-17T09:00:00Z", "detached": false,
+        "participants": [["id": "mailto:alex@example.com", "name": "Alex", "email": "alex@example.com", "organizer": true]]
+    ] }
+
+    static func calendarFields(_ calendar: [String: Any]) -> [String: Any] {
+        var result: [String: Any] = [:]
+        for key in ["event_id", "event_id_source", "eventkit_external_id", "provider", "provider_event_id",
+                    "ical_uid", "association", "title", "calendar_title", "time_zone", "scheduled_start",
+                    "scheduled_end", "occurrence_date"] {
+            result[key] = (calendar[key] as? String) as Any
+        }
+        for key in ["recurring", "detached"] { result[key] = (calendar[key] as? Bool) as Any }
+        result["conference_url"] = NSNull()
+        if let link = calendar["link"] as? String, let url = URL(string: link),
+           url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+           url.query == nil, url.fragment == nil {
+            result["conference_url"] = url.absoluteString
+        }
+        return result
     }
 }
