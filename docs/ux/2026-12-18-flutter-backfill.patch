@@ -12,10 +12,10 @@ index bff7644a6545c04c9605828d357848f86e4e0554..8a0b4ea611119bcbae95f28f404400c4
        link(Scene.repair, Icons.build, 'Есть незавершённые материалы'),
 diff --git a/lib/backfill.dart b/lib/backfill.dart
 new file mode 100644
-index 0000000000000000000000000000000000000000..6bca90b0ec2200abcef52da6b3c8f91f85dcb34e
+index 0000000000000000000000000000000000000000..04d0116a211e43b89e3cad396ebaa0f92565c067
 --- /dev/null
 +++ b/lib/backfill.dart
-@@ -0,0 +1,411 @@
+@@ -0,0 +1,434 @@
 +part of 'webhooks.dart';
 +
 +// One synthetic library per demo action. Only current completed versions
@@ -58,6 +58,14 @@ index 0000000000000000000000000000000000000000..6bca90b0ec2200abcef52da6b3c8f91f
 +
 +class Submission {
 +  Submission(this.record, this.event);
++  Submission.retry(Submission original)
++    : record = original.record,
++      event = original.event {
++    id = original.id;
++    marker = original.marker;
++    body = original.body;
++    sections = {...original.sections};
++  }
 +  final Recording record;
 +  final String event;
 +  Result result = Result.queued;
@@ -70,8 +78,17 @@ index 0000000000000000000000000000000000000000..6bca90b0ec2200abcef52da6b3c8f91f
 +}
 +
 +class Batch {
-+  Batch(this.period, this.snapshot, this.scope, this.recipient, this.items);
-+  final String period, id = _id();
++  Batch(
++    this.period,
++    this.snapshot,
++    this.scope,
++    this.recipient,
++    this.items,
++    this.repeat, {
++    String? runId,
++  }) : id = runId ?? _id();
++  final String period, id;
++  final bool repeat;
 +  final int snapshot;
 +  final Set<String> scope;
 +  String recipient;
@@ -243,6 +260,7 @@ index 0000000000000000000000000000000000000000..6bca90b0ec2200abcef52da6b3c8f91f
 +          for (final entry in p.selected.entries)
 +            for (final e in entry.value) Submission(entry.key, e),
 +        ],
++        p.repeat,
 +      ),
 +    );
 +    clock = null;
@@ -254,25 +272,29 @@ index 0000000000000000000000000000000000000000..6bca90b0ec2200abcef52da6b3c8f91f
 +  Command command,
 +  DateTime now, {
 +  int retryAfter = 0,
++  Batch? source,
 +}) {
 +  final b = a.run;
 +  if (b == null) return a;
 +  if (!a.active &&
 +      (command == Command.retry || command == Command.retryUnknown)) {
-+    if (!a.enabled) return a;
++    final previous = source ?? b;
++    if (!a.enabled || !a.history.contains(previous)) return a;
 +    final target = command == Command.retry ? Result.failed : Result.unknown;
 +    final retries = [
-+      for (final i in b.items)
-+        if (i.result == target) Submission(i.record, i.event),
++      for (final i in previous.items)
++        if (i.result == target) Submission.retry(i),
 +    ];
 +    if (retries.isNotEmpty) {
 +      a.history.add(
 +        Batch(
-+          b.period,
-+          a.revision,
-+          b.scope.intersection(a.parts),
-+          b.recipient,
++          previous.period,
++          previous.snapshot,
++          previous.scope.intersection(a.parts),
++          previous.recipient,
 +          retries,
++          previous.repeat,
++          runId: previous.id,
 +        ),
 +      );
 +      a.clock = now;
@@ -332,7 +354,8 @@ index 0000000000000000000000000000000000000000..6bca90b0ec2200abcef52da6b3c8f91f
 +          continue;
 +        }
 +        final key = i.marker ?? (a.recipient, m, e, m.ready[e]!);
-+        if ((a.successes[key] ?? 0) > b.snapshot) {
++        if (a.successes.containsKey(key) &&
++            (!b.repeat || a.successes[key]! > b.snapshot)) {
 +          i.result = Result.skipped;
 +          i.reason = 'Уже отправлено';
 +          continue;
@@ -556,7 +579,7 @@ index f8d2f0b183b1c33db6eb0c674b13f7ce3ac9fdc1..86a0eac63e8090008af28a8446034b91
              for (final (meeting, rule, event) in lab.failedActions)
                if (meeting == m &&
 diff --git a/lib/webhook_ui.dart b/lib/webhook_ui.dart
-index 477e037466b8dd2afb195dedb23608b9f4797976..0230360287bc987eea70d3a5393e99a87932b361 100644
+index 477e037466b8dd2afb195dedb23608b9f4797976..99dc6aeb31552073b9a85ab28989e502328871a6 100644
 --- a/lib/webhook_ui.dart
 +++ b/lib/webhook_ui.dart
 @@ -1,7 +1,9 @@
@@ -669,7 +692,7 @@ index 477e037466b8dd2afb195dedb23608b9f4797976..0230360287bc987eea70d3a5393e99a8
      }
    }
  
-@@ -582,3 +616,381 @@ extension WebhookViews on StudioState {
+@@ -582,3 +616,395 @@ extension WebhookViews on StudioState {
      ];
    }
  }
@@ -752,8 +775,20 @@ index 477e037466b8dd2afb195dedb23608b9f4797976..0230360287bc987eea70d3a5393e99a8
 +        final time = archiveNow.add(
 +          Duration(milliseconds: a.rate == 0 ? 0 : n * 1000 ~/ a.rate),
 +        );
++        if (a.script && a.run!.sending != null) {
++          simulate(
++            a,
++            value('Исход сценария', 'Успех') == 'Успех'
++                ? Command.success
++                : Command.failure,
++            time,
++          );
++        }
 +        simulate(a, Command.dispatch, time);
 +        if (a.run!.sending == null) break;
++        // Keep the last script in flight until the next simulated tick.
++        if (a.script && (a.rate == 0 ? a.run!.remaining == 1 : n == a.rate - 1))
++          break;
 +        final status = lab.offline ? 0 : web.response;
 +        simulate(
 +          a,
@@ -803,7 +838,7 @@ index 477e037466b8dd2afb195dedb23608b9f4797976..0230360287bc987eea70d3a5393e99a8
 +    String search = '';
 +    final excluded = <Recording>{};
 +    showDialog<void>(
-+      context: context,
++      context: nav.currentContext!,
 +      builder: (ctx) => StatefulBuilder(
 +        builder: (ctx, refresh) {
 +          final all = a.preview(now, days: days, since: since, repeat: repeat);
@@ -984,7 +1019,7 @@ index 477e037466b8dd2afb195dedb23608b9f4797976..0230360287bc987eea70d3a5393e99a8
 +                  'Повторить',
 +                ))
 +              return;
-+            if (mounted) change(() => simulate(a, c, archiveNow));
++            if (mounted) change(() => simulate(a, c, archiveNow, source: b));
 +          },
 +          child: Text(text),
 +        );
@@ -1017,6 +1052,8 @@ index 477e037466b8dd2afb195dedb23608b9f4797976..0230360287bc987eea70d3a5393e99a8
 +                else
 +                  button('Пауза', Command.pause),
 +                button('Отменить отправку', Command.cancel),
++                if (a.script && b.sending != null)
++                  button('Демо · сбой во время запуска', Command.restart),
 +                TextButton(
 +                  onPressed: () => change(() {
 +                    final i = b.items
@@ -1028,7 +1065,7 @@ index 477e037466b8dd2afb195dedb23608b9f4797976..0230360287bc987eea70d3a5393e99a8
 +                ),
 +              ],
 +            ),
-+          ] else if (b == a.run) ...[
++          ] else if (!a.active && a.enabled) ...[
 +            if (b.count(Result.failed) > 0)
 +              button('Повторить неудачные', Command.retry),
 +            if (b.count(Result.unknown) > 0)
@@ -1065,10 +1102,10 @@ index df06785c06c2f2203c05c82f9a85ada6783e7c48..c68b869b2128e5c7d3a07b73162a8a3f
  // copied into a delivery. Store just the presence of a demo credential.
 diff --git a/test/backfill_test.dart b/test/backfill_test.dart
 new file mode 100644
-index 0000000000000000000000000000000000000000..2da31d272fada91e8fda514a63c3d3b0cacbd923
+index 0000000000000000000000000000000000000000..a788d19c58b2bff0a4be42af94783b6b02b8a8aa
 --- /dev/null
 +++ b/test/backfill_test.dart
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,218 @@
 +import 'dart:io';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:verbemo_studio/webhooks.dart';
@@ -1251,6 +1288,40 @@ index 0000000000000000000000000000000000000000..2da31d272fada91e8fda514a63c3d3b0
 +    simulate(a, Command.failure, after(1));
 +    simulate(a, Command.retry, after(2));
 +    expect(a.run!.items.single.event, 'summary.ready');
++    final first = a.history.first;
++    expect(a.run!.items.single.id, first.items.last.id);
++    simulate(a, Command.dispatch, after(2));
++    simulate(a, Command.success, after(2));
++    simulate(a, Command.retryUnknown, after(3), source: first);
++    expect(a.run!.items.single.id, first.items.first.id);
++    expect(a.run!.items.single.marker, first.items.first.marker);
++    expect(a.run!.id, first.id);
++    expect(a.run!.items.single.body, same(first.items.first.body));
++  });
++  test('already successful version can become current again', () {
++    final a = sample();
++    final m = a.library.first;
++    a.live(m, event);
++    m.ready[event] = 2;
++    a.start(a.preview(now));
++    m.ready[event] = 1;
++    simulate(a, Command.dispatch, now);
++    expect(a.run!.count(Result.skipped), 1);
++    a.start(a.preview(now, repeat: true));
++    simulate(a, Command.dispatch, now);
++    expect(a.run!.sending, isNotNull);
++  });
++  test('manual retry retains frozen webhook and success key', () {
++    final a = sample();
++    a.start(a.preview(now));
++    simulate(a, Command.dispatch, now);
++    simulate(a, Command.failure, now);
++    a.library.single.ready[event] = 2;
++    simulate(a, Command.retry, after(10));
++    simulate(a, Command.dispatch, after(10));
++    expect(a.simulatedRequests.last, same(a.simulatedRequests.first));
++    simulate(a, Command.success, after(10));
++    expect(a.preview(now).events, 1);
 +  });
 +}
 diff --git a/test/webhooks_test.dart b/test/webhooks_test.dart
@@ -1279,7 +1350,7 @@ index 9c550ac281140a268029ab04bb0f140c12b05eba..614add7993e8f157daee6df2f0119f63
 +  );
  }
 diff --git a/tool/browser/webhooks.cjs b/tool/browser/webhooks.cjs
-index bf8c5a9eb236c7880d38a58875d27e04babf6459..f7adecd5ec3a665069cb4df23694af7daf34fef2 100644
+index bf8c5a9eb236c7880d38a58875d27e04babf6459..cff187891401abcd9dbed821eb394b54827ba89f 100644
 --- a/tool/browser/webhooks.cjs
 +++ b/tool/browser/webhooks.cjs
 @@ -157,6 +157,7 @@ scripts(
@@ -1424,7 +1495,7 @@ index bf8c5a9eb236c7880d38a58875d27e04babf6459..f7adecd5ec3a665069cb4df23694af7d
    trigger,
    '#processing.failed',
    fire,
-@@ -905,6 +925,11 @@ scripts(
+@@ -905,6 +925,13 @@ scripts(
    '+1 час',
    '?Доставлено · Receiver',
  );
@@ -1432,7 +1503,9 @@ index bf8c5a9eb236c7880d38a58875d27e04babf6459..f7adecd5ec3a665069cb4df23694af7d
 +  'Выбрать встречи', 'Снять все', '-Отправить 0 событий', 'Выбрать все', 'Отправить 116 событий',
 +  '?Архив · Receiver', 'Пауза', 'Продолжить', 'Отменить отправку', '?осталось 0');
 +scripts('backfill-script', '#Готов текст', name, '~Путь', '=/demo/test', save, '?Выбрано встреч: 142',
-+  'Только новые записи', 'Отправить существующие записи…', 'Отправить 142 события', '?Архив · Receiver');
++  'Только новые записи', 'Отправить существующие записи…', 'Отправить 142 события', '?Архив · Receiver',
++  '%1600', 'Демо · сбой во время запуска', '?неизвестно 1', 'Отменить отправку', '%1500',
++  'Результат неизвестен · повторить', '?Файлы могли измениться', '|Повторить', '%2500', '?Успешно 1');
  const jobs = ['light', 'dark'].flatMap((theme) =>
    cases.map((c) => ({ ...c, theme, name: theme + '-' + c.name })),
  );
