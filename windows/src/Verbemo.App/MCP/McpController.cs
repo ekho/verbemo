@@ -13,6 +13,7 @@ internal sealed class McpController(AppSettingsStore store, SecretStore secrets,
     Func<string, int, CancellationToken, McpLibrary.Runtime> snapshot,
     IReadOnlyDictionary<string, JsonNode?> applied, McpActions? actions = null) : IAsyncDisposable
 {
+    internal McpWorkspace? Workspace => actions?.Workspace;
     internal const string TokenName = "mcp.token";
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly McpLimits limits = new();
@@ -35,6 +36,7 @@ internal sealed class McpController(AppSettingsStore store, SecretStore secrets,
     }
     public async Task RotateAsync()
     {
+        Workspace?.Grants.Clear();
         Revoke();
         try { secrets.Set(TokenName, NewToken()); }
         catch { SetStatus("credentials_unavailable"); throw new McpFailure("credentials_unavailable"); }
@@ -63,6 +65,7 @@ internal sealed class McpController(AppSettingsStore store, SecretStore secrets,
         if (load.IsUnreadable || load.Raw is null) throw new McpFailure("configuration_unreadable");
         return load;
     }
+    private string? grantToken;
     public async Task ReconcileAsync()
     {
         long expected;
@@ -79,14 +82,30 @@ internal sealed class McpController(AppSettingsStore store, SecretStore secrets,
             if (previous is not null) await previous.DisposeAsync().ConfigureAwait(false);
             if (exiting || expected != Volatile.Read(ref revision)) return;
             var load = ReadConfiguration(store); var config = load.Settings;
-            if (!config.Mcp.Enabled) { SetStatusFor(expected,"disabled"); return; }
+            if (!config.Mcp.Enabled) { Workspace?.Grants.Clear(); SetStatusFor(expected,"disabled"); return; }
             var token = ReadToken();
+            lock (stateLock)
+            {
+                if (exiting || expected != revision) return;
+                if (!ValidToken(token) || grantToken != token) Workspace?.Grants.Clear();
+                grantToken = token;
+            }
             if (!ValidToken(token)) { SetStatusFor(expected,token is null ? "token_missing" : "credentials_unavailable"); return; }
             static string Fingerprint(JsonObject raw)
             {
                 var copy = (JsonObject)raw.DeepClone();
                 copy.Remove("event_actions");
                 copy.Remove("event_action_timeout_seconds");
+                static void Remove(JsonObject node, string[] parts, int index)
+                {
+                    if (index == parts.Length - 1) node.Remove(parts[index]);
+                    else if (node[parts[index]] is JsonObject child)
+                    {
+                        Remove(child, parts, index + 1);
+                        if (child.Count == 0) node.Remove(parts[index]);
+                    }
+                }
+                foreach (var key in McpPreferences.Editable) Remove(copy, key.Split('.'), 0);
                 return McpContract.Hash(McpContract.Encode(copy));
             }
             var fingerprint = Fingerprint(load.Raw!);
@@ -108,16 +127,17 @@ internal sealed class McpController(AppSettingsStore store, SecretStore secrets,
             }
             McpSettings Settings()
             {
-                var values = SettingsDocument.ToNode(config);
+                var fresh = ReadConfiguration(store);
+                var values = SettingsDocument.ToNode(fresh.Settings);
                 var effective = SettingsSchema.Entries.ToDictionary(e => e.Path, e => SettingsDocument.Get(values,e.Path));
                 var configured = new Dictionary<string,bool> { ["mcp.token"] = true };
                 foreach (var (key, name) in new[] { ("transcription.openai.api_key", SecretNames.OpenAi), ("transcription.assemblyai.api_key", SecretNames.AssemblyAi), ("transcription.elevenlabs.api_key", SecretNames.ElevenLabs), ("summary.api_key",SecretNames.Anthropic), ("summary.openai_api_key",SecretNames.OpenAi), ("summary.openai_compatible_api_key",SecretNames.OpenAiCompatible) })
                     configured[key] = !string.IsNullOrEmpty(secrets.GetStrict(name));
-                return new(load.Raw!,effective,applied,configured,store.HomeDirectory);
+                return new(fresh.Raw!,effective,applied,configured,store.HomeDirectory);
             }
             var next = new McpServer(config.Mcp.Port, token!, Current,
                 (name,args,ct) => actions != null && McpActions.Commands.ContainsKey(name)
-                    ? actions.Call(name,args,ct)
+                    ? actions.Call(name,args,ct, (McpStatus.Supports(name) || McpWorkspace.Scopes.ContainsKey(name)) ? snapshot(config.RecordingsDirectory,config.Mcp.Port,ct) : null)
                     : Task.Run(() => McpQueries.Call(name,args,snapshot(config.RecordingsDirectory,config.Mcp.Port,ct),name == "get_settings" ? Settings() : null), CancellationToken.None),
                 (meeting,audio,ct) => Task.Run(() => McpLibrary.OpenAudio(meeting,audio,snapshot(config.RecordingsDirectory,config.Mcp.Port,ct)), CancellationToken.None), limits);
             lock (stateLock)

@@ -42,6 +42,17 @@ internal sealed class RecordingsWindow : Window
     private readonly TextBlock metadata = Ui.Detail("");
     private readonly TextBlock processingSettings = Ui.Detail("");
     private readonly MeetingPlayer player = new();
+    internal MeetingPlayer Player => player;
+    internal void RevealMeeting(string id)
+    {
+        var row = allRows.FirstOrDefault(r => Verbemo.Core.MCP.McpContract.MeetingId(
+            runtime.Settings.RecordingsDirectory, System.IO.Path.GetFileName(r.Item.Directory)) == id);
+        if (row == null || !grid.Items.Contains(row)) throw new Verbemo.Core.MCP.McpFailure("meeting_not_found");
+        grid.SelectedItem = row;
+        grid.ScrollIntoView(row);
+        detailOpen = true;
+        UpdateLayoutMode();
+    }
     private readonly MeetingInstructionEditor instructionEditor;
     public event EventHandler? MeetingRequested;
     public event EventHandler? SettingsRequested;

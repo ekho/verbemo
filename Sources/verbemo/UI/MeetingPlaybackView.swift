@@ -331,6 +331,29 @@ final class MeetingPlaybackView: JournalSurface {
         waveform.positionMs = Int((target * 1000).rounded())
     }
 
+    func controlMCP(_ args: MCPArguments) throws {
+        let invalid = MCPFailure(.invalidParams)
+        guard duration > 0, player.currentItem?.status == .readyToPlay else { throw MCPFailure(.artifactNotReady) }
+        switch try args.string("operation") {
+        case "play": if player.rate == 0 { togglePlayback() }
+        case "pause": player.pause()
+        case "stop": stopPlayback()
+        case "seek":
+            guard let ms = try args.integer("start_ms"), Double(ms) / 1000 <= duration else { throw invalid }
+            seek(to: Double(ms) / 1000)
+        case "speed":
+            guard let value = Float(try args.string("value") ?? ""), let index = rates.firstIndex(of: value) else { throw invalid }
+            speed.selectItem(at: index)
+            changeSpeed()
+        case "volume":
+            guard let value = Float(try args.string("value") ?? ""), (0...1).contains(value) else { throw invalid }
+            volume.floatValue = value
+            changeVolume()
+        default: throw invalid
+        }
+        refreshControls()
+    }
+
     func play(from seconds: TimeInterval) {
         guard seconds.isFinite, duration > 0, let item = player.currentItem, item.status != .failed else { return }
         seek(to: seconds)

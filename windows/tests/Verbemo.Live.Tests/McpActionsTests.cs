@@ -10,6 +10,33 @@ namespace Verbemo.Live.Tests;
 public sealed class McpActionsTests
 {
     [Fact]
+    public async Task Probe_rejects_external_destinations_and_header_injection_before_network()
+    {
+        foreach (var (provider, secret) in new[] { ("https://example.invalid", "marker"), ("openai", "marker\nheader") })
+        {
+            var args = new McpArguments(new JsonObject { ["provider"] = provider, ["secret"] = secret });
+            var error = await Assert.ThrowsAsync<McpFailure>(() => McpPreferences.CheckProvider(args, default));
+            Assert.DoesNotContain("marker", error.Message);
+        }
+    }
+
+    [Fact]
+    public void Stage_lookup_hides_paths_and_settings_do_not_grant_access()
+    {
+        var runtime = new McpLibrary.Runtime(Path.GetTempPath(), processing:
+            new Dictionary<string, IReadOnlyDictionary<string,string>> {
+                ["private-name"] = new Dictionary<string,string> { ["summary"] = "running" } });
+        var result = McpStatus.Call("list_jobs", new(new()), runtime, false, true, []);
+        Assert.DoesNotContain("private-name", result.ToJsonString());
+        var job = result["items"]![0]!;
+        Assert.Equal("summary", job["stage"]!.GetValue<string>());
+        var args = new McpArguments(new() { ["job_id"] = job["job_id"]!.DeepClone() });
+        Assert.True(JsonNode.DeepEquals(job, McpStatus.Call("get_job", args, runtime, false, true, [])));
+        foreach (var key in new[] { "mcp.token", "mcp.allow_event_changes", "event_actions", "summary.openai_base_url", "recordings_dir" })
+            Assert.DoesNotContain(key, McpPreferences.Editable);
+    }
+
+    [Fact]
     public void Credential_is_write_only_and_cannot_follow_a_changed_destination()
     {
         var first = Guid.NewGuid();
@@ -103,6 +130,12 @@ public sealed class McpActionsTests
             Assert.Equal(12, queue.Retention);
             var id = item["handler_id"]!.GetValue<string>();
             var request = new JsonObject { ["handler_id"]=id, ["period"]="all" };
+            var filter = request.DeepClone().AsObject();
+            filter["title_contains"] = "no-match-qa";
+            var narrowed = await service.Call("preview_event_backfill", filter, default);
+            Assert.Equal(0, narrowed["matching"]!.GetValue<int>());
+            Assert.Equal(1, narrowed["events"]!.GetValue<int>());
+            Assert.Equal(1, narrowed["found"]!.GetValue<int>());
             var preview = await service.Call("preview_event_backfill", request, default);
             Assert.Equal(1, preview["events"]!.GetValue<int>());
             var runner = new BackfillRunner(root.FullName);
@@ -148,6 +181,11 @@ public sealed class McpActionsTests
                 Assert.Equal("permission_denied", error.Code);
             }
             Update(s => s.Mcp.AllowEventChanges = true);
+            foreach (var name in McpWorkspace.Scopes.Keys)
+            {
+                var denied = await Assert.ThrowsAsync<McpFailure>(() => service.Call(name, new(), default));
+                Assert.Equal("permission_denied", denied.Code);
+            }
             var created = await service.Call("create_event_action", new() { ["kind"]="script", ["name"]="test",
                 ["script"]=@"C:\QA\synthetic.cmd", ["events"]=new JsonArray("audio.saved") }, default);
             var id = created["handler_id"]!.GetValue<string>();

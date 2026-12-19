@@ -101,12 +101,13 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         liveTranscription = new LiveTranscriptionCoordinator(capture, models, () => Settings);
         Mcp = new McpController(store, secrets, McpSnapshot,
             new Dictionary<string, JsonNode?> { ["interface_language"] = JsonValue.Create(settings.InterfaceLanguage) },
-            new McpActions(store, secrets, Webhooks, UpdateActions, path => Deletions.IsPending(path), Archive.Wake));
+            new McpActions(store, secrets, Webhooks, UpdateActions, path => Deletions.IsPending(path), Archive.Wake) { Workspace = new McpWorkspace(this) });
 
         coordinator.RecordingStarted += (_, directory) => EventActions.Notify(Webhooks.Settings(), "meeting.created", directory);
         coordinator.RecordingRenamed += (_, directory) => EventActions.Notify(Webhooks.Settings(), "meeting.updated", directory);
         coordinator.StateChanged += (_, state) =>
         {
+            Mcp.Workspace?.RecordingChanged(state.SessionDirectory, state.IsRecording);
             if (!state.IsRecording) Interlocked.Exchange(ref lostRecordingTracks, 0);
             StateChanged?.Invoke(this, state);
             SessionsChanged?.Invoke(this,EventArgs.Empty);
@@ -166,7 +167,11 @@ public sealed class VerbemoRuntime : IAsyncDisposable
             if (item.Equals("Model nemotron-live", StringComparison.OrdinalIgnoreCase)) _ = liveTranscription.RefreshAsync();
         };
         models.DownloadFailed += (_, item) => _ = analytics.RecordAsync("model_download_failed", new Dictionary<string, object?> { ["asset"] = AnalyticsAsset(item), ["reason"] = "unknown" });
-        liveTranscription.LineReady += (_, line) => LiveLineReady?.Invoke(this, line);
+        liveTranscription.LineReady += (_, line) =>
+        {
+            Mcp.Workspace?.Append(line);
+            LiveLineReady?.Invoke(this, line);
+        };
         capture.TrackLost += (_, track) =>
         {
             var microphone = track == "mic";
@@ -370,6 +375,32 @@ public sealed class VerbemoRuntime : IAsyncDisposable
             property.SetValue(target, property.GetValue(source));
     }
 
+    internal void SetMcpPreference(string key, JsonNode? value)
+    {
+        if (!McpPreferences.Editable.Contains(key)) throw new McpFailure("permission_denied");
+        AppSettings previous, next;
+        lock (settingsLock)
+        {
+            var current = McpController.ReadConfiguration(store);
+            previous = settings;
+            if (!JsonNode.DeepEquals(SettingsDocument.ToNode(current.Settings), SettingsDocument.ToNode(previous)))
+                throw new McpFailure("content_changed");
+            next = SettingsDocument.With(previous, key, value, store.HomeDirectory);
+            var expected = current.Raw!.DeepClone().AsObject();
+            var node = expected;
+            var parts = key.Split('.');
+            foreach (var part in parts.SkipLast(1))
+            {
+                if (!node.ContainsKey(part)) node[part] = new JsonObject();
+                node = node[part] as JsonObject ?? throw new McpFailure("data_unreadable");
+            }
+            node[parts[^1]] = SettingsDocument.Get(SettingsDocument.ToNode(next), key)?.DeepClone();
+            SaveMcpChange(current.Raw!, expected);
+            settings = next;
+        }
+        Apply(previous, next, fromMcpEditor: true);
+    }
+
     private JsonObject? lastActionWrite;
 
     private void UpdateActions(Action<AppSettings> change)
@@ -393,15 +424,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
                 expected["event_action_timeout_seconds"] = next.EventActionTimeoutSeconds;
             else
                 expected["event_actions"] = JsonSerializer.SerializeToNode(next.EventActions, AppSettings.JsonOptions);
-            var temp = store.ConfigPath + "." + Guid.NewGuid();
-            try
-            {
-                File.WriteAllText(temp, expected.ToJsonString(AppSettings.JsonOptions));
-                if (!JsonNode.DeepEquals(store.ReadDocument(), raw)) throw new McpFailure("content_changed");
-                File.Replace(temp, store.ConfigPath, null);
-            }
-            finally { if (File.Exists(temp)) File.Delete(temp); }
-            lastActionWrite = expected;
+            SaveMcpChange(raw, expected);
             settings = next;
         }
         foreach (var action in next.EventActions.Where(a => a.Enabled && previous.EventActions.Any(old => old.Id == a.Id && !old.Enabled)))
@@ -417,6 +440,19 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         foreach (var removed in RemovedActions(previous, next, true, []))
             PurgeBackfill(ledger => ledger.Purge(removed));
         SettingsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void SaveMcpChange(JsonObject raw, JsonObject expected)
+    {
+        var temp = store.ConfigPath + "." + Guid.NewGuid();
+        try
+        {
+            File.WriteAllText(temp, expected.ToJsonString(AppSettings.JsonOptions));
+            if (!JsonNode.DeepEquals(store.ReadDocument(), raw)) throw new McpFailure("content_changed");
+            File.Replace(temp, store.ConfigPath, null);
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+        lastActionWrite = expected;
     }
 
     private void ScheduleReload()
@@ -477,12 +513,15 @@ public sealed class VerbemoRuntime : IAsyncDisposable
             ? previous.EventActions.Select(a => a.Id).Except(next.EventActions.Select(a => a.Id))
             : [];
 
-    private void Apply(AppSettings previous, AppSettings next, bool explicitSave = false)
+    private void Apply(AppSettings previous, AppSettings next, bool explicitSave = false, bool fromMcpEditor = false)
     {
         foreach (var removed in RemovedActions(previous, next, explicitSave, ConfigProblems))
             PurgeBackfill(ledger => ledger.Purge(removed));
-        Mcp.Revoke();
-        _ = Mcp.ReconcileAsync();
+        if (!fromMcpEditor)
+        {
+            Mcp.Revoke();
+            _ = Mcp.ReconcileAsync();
+        }
         coordinator.Policy.Update(Options(next));
         if (!string.Equals(previous.RecordingsDirectory, next.RecordingsDirectory, StringComparison.OrdinalIgnoreCase))
         {
@@ -558,6 +597,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
 
     internal void SetMcpEnabled(bool enabled)
     {
+        Mcp.Workspace?.Grants.Clear();
         Mcp.Revoke();
         if (enabled) Mcp.EnsureToken();
         Update(value => value.Mcp.Enabled = enabled);

@@ -16,6 +16,8 @@ internal sealed class McpSettingsView
     private readonly Action<int> savePort;
     private readonly string executable;
     private readonly StackPanel card=new();
+    private readonly Dictionary<string, CheckBox> grants = [];
+    private readonly McpWorkspace? session;
     private readonly CheckBox enabled, allowChanges;
     private readonly TextBox port=new() { Width=110,HorizontalAlignment=HorizontalAlignment.Left };
     private readonly ComboBox clients=new() { ItemsSource=McpConnectionInstructions.Clients,SelectedIndex=0,HorizontalAlignment=HorizontalAlignment.Stretch };
@@ -29,7 +31,7 @@ internal sealed class McpSettingsView
     private bool refreshing;
     private string? operationError;
     public FrameworkElement View { get; }
-    public McpSettingsView(Func<McpUiState> state,Action<bool> setEnabled,Action<int> savePort,Func<string?> readToken,Func<Task> rotate,string executable,Action<string>? showError=null, Action<bool>? setPermission=null)
+    public McpSettingsView(Func<McpUiState> state,Action<bool> setEnabled,Action<int> savePort,Func<string?> readToken,Func<Task> rotate,string executable,Action<string>? showError=null, Action<bool>? setPermission=null, McpWorkspace? workspace=null)
     {
         this.state=state; this.savePort=savePort; this.executable=executable;
         enabled=Ui.Switch(T("Enable MCP","Включить MCP"));
@@ -51,9 +53,36 @@ internal sealed class McpSettingsView
             catch { showError(T("Could not save permission", "Не удалось сохранить разрешение")); }
             Refresh();
         };
+        session = workspace;
+        var panel = new StackPanel();
+        panel.Children.Add(Ui.Detail(T("All clients until restart, disabling MCP or rotating its token", "Для всех клиентов до перезапуска, отключения MCP или смены токена")));
+        foreach (var (key, title) in new[] {
+            ("settings", T("Change application settings", "Менять настройки приложения")),
+            ("secrets", T("Replace provider credentials", "Заменять ключи провайдеров")),
+            ("models", T("Download and delete local models", "Скачивать и удалять локальные модели")),
+            ("deletion", T("Move meetings to trash", "Перемещать встречи в корзину")),
+            ("live", T("Read live speech", "Читать живую расшифровку")),
+            ("imports", T("Import locally selected recordings", "Импортировать выбранные на компьютере записи")),
+            ("navigation", T("Control playback, open pages and request quit", "Управлять плеером, открывать разделы и запрашивать выход")),
+            ("recording", T("Control recording", "Управлять записью")),
+            ("meetings", T("Edit meetings", "Редактировать встречи")),
+            ("processing", T("Process meetings, including cloud uploads", "Обрабатывать встречи, включая передачу в облако")),
+        })
+        {
+            var control = Ui.Switch(title);
+            grants[key] = control;
+            control.Click += (_, _) =>
+            {
+                if (refreshing || session == null) return;
+                session.DiscardPreview();
+                if (control.IsChecked == true) session.Grants[key] = true;
+                else session.Grants.TryRemove(key, out var ignored);
+            };
+            panel.Children.Add(control);
+        }
         var access=Ui.Group(8,allowChanges,Ui.Detail(T("All clients can run arbitrary local scripts with your permissions and send meeting data to external servers.",
             "Все клиенты смогут запускать любые локальные скрипты с вашими правами и отправлять данные встреч на внешние серверы.")),
-            Ui.Detail(T("Token for direct HTTP","Токен для прямого HTTP")),token,Ui.Button(T("Copy token","Копировать токен"),token.CopyCurrent),
+            panel, Ui.Detail(T("Token for direct HTTP","Токен для прямого HTTP")),token,Ui.Button(T("Copy token","Копировать токен"),token.CopyCurrent),
             Ui.Detail(T("Copying inserts the full token","При копировании будет подставлен полный токен")),
             Ui.Button(T("Rotate token","Заменить токен"),async ()=> { try { await rotate(); SetOperationError(null); } catch { SetOperationError(T("Token rotation failed; MCP is closed.","Не удалось заменить токен; MCP закрыт.")); } Refresh(); }),
             Ui.Detail(T("The native bridge reads the token itself. Rotation disconnects active clients.","Нативный мост сам читает токен. Замена токена отключает активных клиентов.")));
@@ -94,6 +123,11 @@ internal sealed class McpSettingsView
         refreshing=true;
         try
         {
+            foreach (var (key, control) in grants)
+            {
+                control.IsEnabled = session != null;
+                control.IsChecked = session?.Grants.ContainsKey(key) == true;
+            }
             var current=state(); allowChanges.IsChecked=current.AllowChanges; allowChanges.IsEnabled=current.Readable; enabled.IsChecked=current.Enabled; enabled.IsEnabled=current.Readable;
             if(current.Port!=lastSavedPort) { lastSavedPort=current.Port; port.Text=lastSavedPort.ToString(CultureInfo.InvariantCulture); }
             if(!current.Enabled) { while(card.Children.Count>1) card.Children.RemoveAt(1); return; }

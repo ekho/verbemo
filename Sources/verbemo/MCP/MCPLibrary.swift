@@ -93,7 +93,7 @@ enum MCPLibrary {
         var assignment: (state: String, linked: Int?, unlinked: Int?, unknown: Int?) { current.assignment(participants: participants) }
         var hasAudio: MCPJSON { audioError != nil ? .null : .bool(!audio.isEmpty) }
         var card: MCPJSON {
-            .object(["meeting_id": .string(id), "title": .optional(meta["title"]?.string ?? meta["calendar"]?["title"]?.string),
+            .object(["meeting_id": .string(id), "revision": .string(revision), "title": .optional(meta["title"]?.string ?? meta["calendar"]?["title"]?.string),
                      "started_at": .optional(started), "duration_seconds": meta["duration_seconds"] ?? .null,
                      "source": .optional(meta["trigger"]?.string), "recording_state": .optional(recordingState),
                      "participants": .array(participants.map(Self.person)), "has_transcript": current.hasTranscript,

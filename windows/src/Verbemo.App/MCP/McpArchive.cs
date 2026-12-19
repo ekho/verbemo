@@ -42,7 +42,9 @@ internal sealed class McpArchive(AppSettingsStore store, Func<string,bool> delet
             {
                 var items = run.Items.Skip(offset).Take(limit).Select(i => new { delivery_id = i.DeliveryId,
                     @event = i.Key.Event, meeting_id = MeetingId(i.Key.Meeting), attempts = i.Attempts,
-                    state = i.State.ToString().ToLowerInvariant() });
+                    state = i.State.ToString().ToLowerInvariant(),
+                    reason = i.Reason is null or "expired" or "unsubscribed" or "unavailable" or "delivered" or "authorization" or "retry stopped" or "Configuration" or "timed out" or "Launch failed" ? i.Reason : "other",
+                    retry_candidate = !run.Cancelled && i.State is (BackfillState.Failed or BackfillState.Unknown) });
                 return new() { ["items"] = JsonSerializer.SerializeToNode(items), ["total"] = run.Items.Count };
             }
             if (!Flag("confirm")) throw Invalid();
@@ -109,11 +111,16 @@ internal sealed class McpArchive(AppSettingsStore store, Func<string,bool> delet
         var next = preview.Events.Count == 0 ? null : new Ticket(Guid.NewGuid(), Environment.TickCount64 + 300000,
             handlerId, fingerprint, period, again, [..excluded], selection);
         Interlocked.Exchange(ref ticket, next);
-        var meetings = preview.Eligible.Where(m => !excluded.Contains(MeetingId(m.Id))).Skip(offset).Take(limit)
+        var search = args.String("title_contains") ?? "";
+        var visible = preview.Eligible.Where(m => !excluded.Contains(MeetingId(m.Id))
+            && m.Title.Contains(search, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var meetings = visible.Skip(offset).Take(limit)
             .Select(m => new { meeting_id = MeetingId(m.Id), title = m.Title });
         return new() { ["preview_id"] = next?.Id.ToString(), ["handler"] = McpActions.Project(action),
             ["period"] = period, ["repeat_sent"] = again, ["items"] = JsonSerializer.SerializeToNode(meetings),
             ["meetings"] = preview.MeetingCount, ["events"] = preview.Events.Count, ["already_sent"] = preview.Sent,
+            ["found"] = preview.Found, ["unavailable"] = preview.Unavailable, ["missing_date"] = preview.MissingDate,
+            ["matching"] = visible.Length, ["recipient_label"] = action.Name + " · " + action.Id.ToString(),
             ["history_unknown"] = preview.HistoryUnknown };
     }
 }

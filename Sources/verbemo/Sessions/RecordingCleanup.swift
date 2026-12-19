@@ -85,6 +85,7 @@ final class RecordingCleanupController {
     private var timer: Task<Void, Never>?
     private var work: Task<Void, Never>?
     private var stopped = false
+    private(set) var lastCounts: (moved: Int, failed: Int, skipped: Int)?
     private(set) var status = ""
     var isRunning: Bool { work != nil }
 
@@ -112,12 +113,47 @@ final class RecordingCleanupController {
         }
     }
 
+    struct Selection: Equatable {
+        let policy: RecordingCleanup.Policy
+        let folder: URL
+        let meetings: [String: String]
+    }
+
+    func selection() throws -> Selection {
+        guard !isRunning, !stopped, let policy = try RecordingCleanup.policy(in: config()) else {
+            throw MCPFailure(.artifactNotReady)
+        }
+        let folder = root().standardizedFileURL.resolvingSymlinksInPath()
+        let fm = FileManager.default
+        let instant = now()
+        var meetings: [String: String] = [:]
+        for dir in try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {
+            guard (try? fm.attributesOfItem(atPath: dir.path)[.type] as? FileAttributeType) == .typeDirectory,
+                  let fingerprint = Self.fingerprint(dir), let meta = SessionState.read(dir),
+                  let started = RecordingCleanup.started(in: meta),
+                  instant.timeIntervalSince(started) >= Double(policy.days) * 86_400, !busy(dir),
+                  !operations.snapshot().contains(where: { $0.session?.path == dir.path }),
+                  !fm.fileExists(atPath: dir.appendingPathComponent(".recording.json").path),
+                  !SessionClaim.isHeld(dir) else { continue }
+            if policy.mode == .audio, try RecordingCleanup.audioFiles(in: dir, meta: meta).isEmpty { continue }
+            meetings[dir.lastPathComponent] = fingerprint
+        }
+        return Selection(policy: policy, folder: folder, meetings: meetings)
+    }
+
+    private static func fingerprint(_ dir: URL) -> String? {
+        let file = dir.appendingPathComponent("meta.json")
+        guard (try? FileManager.default.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType) == .typeRegular,
+              let data = try? Data(contentsOf: file) else { return nil }
+        return MCPContract.hash(data)
+    }
+
     @discardableResult
-    func request() -> Task<Void, Never>? {
+    func request(approved: Selection? = nil) -> Task<Void, Never>? {
         guard !stopped, work == nil else { return work }
         work = Task { [self] in
             defer { work = nil; onChange?() }
-            await run()
+            await run(approved: approved)
         }
         onChange?()
         return work
@@ -136,8 +172,9 @@ final class RecordingCleanupController {
         try report.write(to: reportURL, atomically: true, encoding: .utf8)
     }
 
-    private func run() async {
+    private func run(approved: Selection?) async {
         var report = "", moved = 0, failed = 0, skipped = 0
+        defer { lastCounts = (moved, failed, skipped) }
         do {
             guard let policy = try RecordingCleanup.policy(in: config()) else {
                 status = localised("Automatic cleanup is off.", "Автоматическая очистка выключена."); return
@@ -153,6 +190,11 @@ final class RecordingCleanupController {
                 guard !stopped, operations.isAccepting,
                       try RecordingCleanup.policy(in: config()) == policy,
                       root().standardizedFileURL.resolvingSymlinksInPath() == folder else { break }
+                if let approved {
+                    guard approved.policy == policy, approved.folder == folder else { break }
+                    guard let expected = approved.meetings[dir.lastPathComponent],
+                          Self.fingerprint(dir) == expected else { continue }
+                }
                 let fm = FileManager.default
                 guard fm.fileExists(atPath: dir.appendingPathComponent("meta.json").path) else { continue }
                 do {

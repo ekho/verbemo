@@ -2126,6 +2126,25 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
             entry.note.isHidden = entry.note.stringValue.isEmpty
         }
     }
+    func changeModelDownload(_ model: ModelStorage.Model, cancel: Bool) throws {
+        if !cancel {
+            let button = modelFilesControl(for: model).button
+            guard button.isEnabled else { throw MCPFailure(.artifactNotReady) }
+            storageDownloadClicked(button)
+            return
+        }
+        let task: Task<Void, Never>?
+        switch model.kind {
+        case .parakeet: task = parakeetDownload
+        case .whisper: task = whisperDownloadTask
+        case .gigaAM: task = gigaAMDownloadTask
+        case .nemotron: task = nemotronDownloads["files"]
+        case .diarization: task = diarizationDownloads[model.diarizationModel ?? .community1]
+        }
+        guard let task else { throw MCPFailure(.artifactNotReady) }
+        task.cancel()
+    }
+
     @objc private func storageDownloadClicked(_ sender: NSButton) {
         guard let id = sender.identifier?.rawValue, let entry = storageControls[id], sender.isEnabled else { return }
         switch entry.model.kind {

@@ -14,6 +14,11 @@ final class MCPOperation: @unchecked Sendable {
             pendingDeletion = value; return true
         }
     }
+    // Deletion and undo change the admission snapshot themselves. Their
+    // acknowledgement contains no meeting data. Other reads stay pinned.
+    func acknowledgeDeletionChange() {
+        lock.withLock { pendingDeletion = nil }
+    }
     func onCancel(_ callback: @escaping @Sendable () -> Void) {
         let run = lock.withLock { if cancelled { return true }; callbacks.append(callback); return false }
         if run { callback() }
@@ -32,6 +37,7 @@ struct MCPRequestContext: Sendable {
     let settings: MCPSettings?
     var home: Home = .current
     var archive: MCPArchive? = nil
+    var workspace: MCPWorkspace? = nil
 }
 
 enum MCPServer {
@@ -144,7 +150,10 @@ enum MCPServer {
                 do {
                     if let command = MCPActions.commands.first(where: { $0.name == name }) {
                         return try await Home.$scoped.withValue(context.home) {
-                            try await MCPContract.resultEnvelope(MCPActions.call(command, MCPArguments(values: args), archive: context.archive, runtime: context.runtime))
+                            let response = try await MCPActions.call(command, MCPArguments(values: args), archive: context.archive,
+                                                                     runtime: context.runtime, workspace: context.workspace)
+                            if name == "delete_meetings" || name == "undo_deletion" { scope.acknowledgeDeletionChange() }
+                            return try MCPContract.resultEnvelope(response)
                         }
                     }
                     return try await withCheckedThrowingContinuation { continuation in
@@ -219,7 +228,7 @@ enum MCPServer {
             }
             if let command { keys = command.keys; required = command.required }
             let properties = keys.reduce(into: [String: Value]()) { result, key in
-                let type = ["keys", "participants", "events", "sections", "exclude_meeting_ids"].contains(key) ? "array" : ["limit", "offset", "timeout_seconds", "retention_days", "backfill_rate", "start_ms", "end_ms"].contains(key) ? "integer" : (["enabled", "confirm", "repeat_sent"].contains(key) || key.hasPrefix("has_")) ? "boolean" : "string"
+                let type = ["meeting_ids", "keys", "participants", "events", "sections", "exclude_meeting_ids"].contains(key) ? "array" : ["limit", "offset", "timeout_seconds", "retention_days", "backfill_rate", "start_ms", "end_ms"].contains(key) ? "integer" : (["enabled", "confirm", "repeat_sent"].contains(key) || key.hasPrefix("has_")) ? "boolean" : "string"
                 var schema: [String: Value] = ["type": .string(type)]
                 if type == "array" { schema["items"] = .object(["type": .string("string")]) }
                 result[key] = .object(schema)

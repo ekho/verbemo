@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Testing
 import Darwin
 import CryptoKit
@@ -109,6 +110,79 @@ import enum MCP.Version
         let begin = Date(); await controller.stop()
         #expect(Date().timeIntervalSince(begin) < 2.2)
     }
+    @Test @MainActor func workspaceSwitchesAndRoundTrip() async throws {
+        let root = try fixture(), home = Home.current
+        try FileManager.default.createDirectory(at: home.configDirectory, withIntermediateDirectories: true)
+        try Data(#"{"mcp":{"enabled":false,"port":55318},"auto_record":{"enabled":false},"transcription":{"enabled":false}}"#.utf8)
+            .write(to: home.configFile)
+        let app = AppController(root: root, followsConfiguredRoot: false, operations: ProcessingOperations())
+        defer { _ = app.prepareForTermination {} }
+        let controller = app.mcp
+        controller.setEnabled(true)
+        for _ in 0..<200 where controller.listeningAddress == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let token = try #require(try MCPCredentials(home: home).read())
+        let view = MCPSettingsView(controller: controller)
+        let access = try #require(view.allDescendants.first { $0.identifier?.rawValue == "mcp.section.access" } as? NSButton)
+        access.state = .on
+        _ = access.sendAction(access.action, to: access.target)
+        func grant(_ key: String, _ enabled: Bool = true) throws {
+            let item = try #require(view.allDescendants.first { $0.identifier?.rawValue == key } as? NSSwitch)
+            item.state = enabled ? .on : .off
+            #expect(item.sendAction(item.action, to: item.target))
+            #expect(controller.workspace.grants.contains(key) == enabled)
+        }
+        func invoke(_ name: String, _ values: [String: MCPJSON]) async throws -> MCPJSON {
+            let response = try await wire(port: 55318, token: token, method: "tools/call",
+                params: .object(["name": .string(name), "arguments": .object(values)]))
+            return try #require(response["result"])
+        }
+        let quit: [String: MCPJSON] = ["operation": .string("quit"), "confirm": .bool(true)]
+        #expect(try await invoke("request_local_action", quit)["isError"] == .bool(true))
+        try grant("navigation")
+        for (operation, confirm) in [("quit", false), ("shell", true)] {
+            let response = try await wire(port: 55318, token: token, method: "tools/call",
+                params: .object(["name": .string("request_local_action"), "arguments": .object([
+                    "operation": .string(operation), "confirm": .bool(confirm)])]))
+            #expect(response["error"]?["code"] == .int(-32602))
+        }
+        try grant("navigation", false)
+        let settings: [String: MCPJSON] = ["key": .string("user_name"), "value": .string("Synthetic QA"), "confirm": .bool(true)]
+        #expect(try await invoke("update_settings", settings)["isError"] == .bool(true))
+        try grant("settings")
+        for key in ["auto_record.enabled", "summary.enabled", "live_transcription.enabled", "cleanup.days"] {
+            #expect(try await invoke("update_settings", ["key": .string(key), "value": .string("true"),
+                "confirm": .bool(true)])["isError"] == .bool(true))
+        }
+        let schema = try await invoke("describe_settings", [:])
+        let version = try #require(schema["structuredContent"]?["settings_revision"])
+        var checked = settings
+        checked["settings_revision"] = version
+        #expect(try await invoke("update_settings", checked)["structuredContent"]?["saved"] == .bool(true))
+        #expect(try await invoke("update_settings", checked)["isError"] == .bool(true))
+        let read = try await invoke("get_settings", ["keys": .array([.string("user_name")])])
+        #expect(read["structuredContent"]?["items"]?.array?.first?["value"] == .string("Synthetic QA"))
+        try grant("settings", false)
+        #expect(try await invoke("update_settings", settings)["isError"] == .bool(true))
+        let id = MCPJSON.string(MCPContract.meetingID(root: root, relative: "meeting"))
+        let card = try await invoke("get_meeting", ["meeting_id": id])
+        let update: [String: MCPJSON] = ["meeting_id": id, "revision": try #require(card["structuredContent"]?["revision"]),
+            "title": .string("Edited"), "confirm": .bool(true)]
+        #expect(try await invoke("rename_meeting", update)["isError"] == .bool(true))
+        try grant("meetings")
+        #expect(try await invoke("rename_meeting", update)["structuredContent"]?["ok"] == .bool(true))
+        #expect(try await invoke("rename_meeting", update)["isError"] == .bool(true))
+        let changed = try await invoke("get_meeting", ["meeting_id": id])
+        #expect(changed["structuredContent"]?["title"] == .string("Edited"))
+        try grant("deletion")
+        let preview = try await invoke("preview_deletion", ["meeting_id": id, "revision": try #require(changed["structuredContent"]?["revision"])])
+        let args: [String: MCPJSON] = ["preview_id": try #require(preview["structuredContent"]?["preview_id"]), "confirm": .bool(true)]
+        let deletion = try await invoke("delete_meetings", args)
+        let undo = try await invoke("undo_deletion", ["deletion_id": try #require(deletion["structuredContent"]?["deletion_id"])])
+        #expect(undo["structuredContent"]?["ok"] == .bool(true))
+        #expect(try await invoke("delete_meetings", args)["isError"] == .bool(true))
+        await controller.stop()
+    }
+
     @Test @MainActor func handlerWritesSurviveResponseGate() async throws {
         let root = try fixture(), home = Home.current
         try FileManager.default.createDirectory(at: home.configDirectory, withIntermediateDirectories: true)

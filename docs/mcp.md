@@ -59,6 +59,8 @@ Open Settings → MCP, add a local server, and use the executable and arguments 
 
 ## Available tools
 
+See [Workspace tools and permissions](mcp-workspace.md) for recording, meetings, processing, settings, provider keys, imports, deletion, models, native integrations, playback and navigation. The following tables cover library and event tools.
+
 | Tool | Result |
 | --- | --- |
 | `list_meetings` | Compact cards, filters, and continuation cursor |
@@ -85,7 +87,7 @@ Open Settings → MCP, add a local server, and use the executable and arguments 
 
 ## Handler and delivery permissions
 
-**Settings → MCP → Access → Allow handler and delivery changes** is off by default. It controls all write tools, including tests and manual sends. Each call checks the local permission. A denied call returns `permission_denied`. No tool can enable the permission. All clients with the local token share it.
+**Settings → MCP → Access → Allow handler and delivery changes** is off by default. It controls handler and delivery changes, including tests and manual sends. Each call checks the local permission. A denied call returns `permission_denied`. No tool can enable the permission. All clients with the local token share it.
 
 Enable this only for trusted clients. A client can register any local script and arrange to run it with your user permissions when an event occurs. Scripts have the same access to files and system services as other programs you run. Clients can also send meeting data to external servers. Turning write access off prevents further MCP changes. Previously enabled handlers and queued work continue to run.
 

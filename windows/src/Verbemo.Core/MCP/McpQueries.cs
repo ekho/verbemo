@@ -5,7 +5,7 @@ namespace Verbemo.Core.MCP;
 
 public static class McpQueries
 {
-    private static readonly string[] ListKeys = ["started_from", "started_before", "title_contains", "participants", "participant_scope", "participant_match", "has_transcript", "has_summary", "has_audio", "participant_assignment", "processing_stage", "processing_state", "sort", "limit", "cursor"];
+    private static readonly string[] ListKeys = ["started_from", "started_before", "title_contains", "participants", "participant_scope", "participant_match", "has_transcript", "has_summary", "has_audio", "participant_assignment", "view", "processing_stage", "processing_state", "sort", "limit", "cursor"];
     /// <summary>Synchronous bounded reads. Run off the UI thread, behind the host's admission gate.</summary>
     public static JsonObject Call(string tool, JsonObject arguments, McpLibrary.Runtime runtime, McpSettings? settings = null)
     {
@@ -107,13 +107,14 @@ public static class McpQueries
     }
     private sealed class Filter
     {
-        private readonly DateTimeOffset? from, before; private readonly string? title, assignment, stage, state; private readonly string[] people;
+        private readonly DateTimeOffset? from, before; private readonly string? title, assignment, view, stage, state; private readonly string[] people;
         private readonly string scope, match, sort; private readonly Dictionary<string,bool> availability = [];
         public Filter(JsonObject values)
         {
             var args = new McpArguments(values);
             DateTimeOffset? ParseDate(string key) { var value = args.String(key); return value is null ? null : Date(value) ?? throw new McpFailure("invalid_params"); }
             from = ParseDate("started_from"); before = ParseDate("started_before"); if (from >= before) throw new McpFailure("invalid_params"); title = args.String("title_contains"); people = args.Strings("participants") ?? []; if (people.Any(string.IsNullOrWhiteSpace)) throw new McpFailure("invalid_params");
+            view = args.Choice("view", ["all", "attention", "processing"]);
             scope = args.Choice("participant_scope", ["listed", "speaking"], "listed")!; match = args.Choice("participant_match", ["any", "all"], "any")!; assignment = args.Choice("participant_assignment", ["complete", "incomplete", "unknown"]); stage = args.Choice("processing_stage", Stages); state = args.Choice("processing_state", States); if ((stage is null) != (state is null)) throw new McpFailure("invalid_params"); sort = args.Choice("sort", ["started_desc", "started_asc"], "started_desc")!; _ = args.Integer("limit", 20, 1, 100);
             foreach (var key in new[] { "has_transcript", "has_summary", "has_audio" }) if (values.ContainsKey(key)) availability[key] = Bool(values[key]) ?? throw new McpFailure("invalid_params");
         }
@@ -123,6 +124,9 @@ public static class McpQueries
             {
                 var card = meeting.Card; var started = Date(Text(card["started_at"])); if ((from is not null || before is not null) && (started is null || started < from || started >= before)) return false;
                 if (title is not null && !(Text(card["title"]) ?? "").Contains(title, StringComparison.OrdinalIgnoreCase)) return false; if (availability.Any(x => Bool(card[x.Key]) != x.Value)) return false;
+                if (view == "attention" && !Stages.Any(key => Text(card["processing"]?[key]) is "failed" or "deferred")) return false;
+                if (view == "processing" && Text(card["recording_state"]) == null
+                    && !Stages.Any(key => Text(card["processing"]?[key]) is "pending" or "running")) return false;
                 if (assignment is not null && Text(card["participant_assignment"]) != assignment || stage is not null && Text(card["processing"]?[stage]) != state) return false;
                 bool Person(string query) => card["participants"]!.AsArray().Where(x => scope == "listed" || meeting.Speaking.Contains(Text(x?["participant_id"]) ?? "")).Any(x => query.Trim().Contains('@') ? string.Equals(Text(x?["email"])?.Trim(), query.Trim(), StringComparison.OrdinalIgnoreCase) : (Text(x?["name"]) ?? "").Contains(query, StringComparison.OrdinalIgnoreCase));
                 return people.Length == 0 || (match == "all" ? people.All(Person) : people.Any(Person));

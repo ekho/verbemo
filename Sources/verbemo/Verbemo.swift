@@ -1,4 +1,5 @@
 import AppKit
+import EventKit
 import ArgumentParser
 import Foundation
 
@@ -235,7 +236,7 @@ final class AppController {
     private var pendingRoot: URL?
     private let menuBar = MenuBarController(visible: Config.menuBarIcon())
     private let window: ApplicationWindow
-    private lazy var mcp = MCPController { [weak self] in
+    private(set) lazy var mcp = MCPController { [weak self] in
         guard let self else { return .init(root: Home.current.url, boundaryPending: true) }
         return .init(root: root, boundaryPending: pendingRoot != nil,
                      recording: session.map { [$0.dir.lastPathComponent: $0.isPaused ? "paused" : "recording"] } ?? [:],
@@ -551,6 +552,25 @@ final class AppController {
             self?.window.cleanupChanged()
             self?.sessionsChanged()
         }
+        mcp.workspace.diagnostics = { [weak self] in
+            guard let self else { return [:] }
+            var fields: [String: MCPJSON] = [
+                "auto_record_enabled": .bool(autoRecord.enabled),
+                "auto_record_warning": .bool(autoRecord.notice != nil)
+            ]
+            if let session {
+                fields["trigger"] = .string(session.trigger.rawValue)
+                fields["started_at"] = .string(ISO8601DateFormatter().string(from: session.startedAt))
+                let levels = session.audioLevels
+                if case .level(let mic) = levels.mic, mic.isFinite { fields["microphone_db"] = .number(20 * log10(max(0.000001, Double(mic)))) }
+                if case .level(let system) = levels.system, system.isFinite { fields["system_db"] = .number(20 * log10(max(0.000001, Double(system)))) }
+            }
+            return fields
+        }
+        mcp.workspace.perform = { [weak self] name, args, runtime in
+            guard let self else { throw MCPFailure(.serverStopping) }
+            return try await self.performMCP(name, args, runtime)
+        }
         mcp.refresh()
         showConfigProblems()
         setupRequestObserver = SetupRequest.observe { [weak self] in self?.showSetup() }
@@ -824,6 +844,11 @@ final class AppController {
     }
 
     private func finishImport(_ result: MediaImportCoordinator.Result) {
+        if let job = mcp.workspace.importJob, job.id == importOperationID {
+            mcp.workspace.importJob = (job.id, .object(["state": .string(result.cancelled ? "cancelled" : "finished"),
+                "imported": .int(result.imported.count), "duplicates": .int(result.duplicates.count),
+                "failed": .int(result.failures.count)]))
+        }
         window.finishImport(result)
     }
 
@@ -1369,5 +1394,428 @@ enum DockPresentation {
         application: NSApplication = .shared
     ) {
         application.dockTile.badgeLabel = state == .idle ? nil : elapsed
+    }
+}
+
+extension AppController {
+    private func performMCP(_ name: String, _ args: MCPArguments, _ runtime: MCPLibrary.Runtime) async throws -> MCPJSON {
+        let invalid = MCPFailure(.invalidParams)
+        let changed = MCPFailure(.contentChanged)
+        let ok = MCPJSON.object(["ok": .bool(true)])
+        guard !isStopping, pendingRoot == nil, MCPContract.normalizedRoot(root) == runtime.root else { throw changed }
+        if name == "check_provider" { return try await MCPPreferences.checkProvider(args) }
+        if ["describe_settings", "validate_settings", "update_settings", "set_provider_secret"].contains(name) {
+            if name == "update_settings", let key = try args.string("key") {
+                let extra: String?
+                switch key.split(separator: ".").first {
+                case "auto_record", "system_audio", "mic_voice_processing", "keep_audio": extra = "recording"
+                case "transcription", "summary", "speaker_names", "offline_echo_cancellation", "transcript_echo_filter": extra = "processing"
+                case "cleanup": extra = "deletion"
+                case "live_transcription": extra = "live"
+                default: extra = nil
+                }
+                if let extra, !mcp.workspace.grants.contains(extra) { throw MCPFailure(.permissionDenied) }
+            }
+            if let revision = try args.string("settings_revision") {
+                guard let saved = mcp.workspace.settingsRevision, saved.id == revision,
+                      saved.config == (try MCPConfiguration.read(home: .current)).raw else { throw changed }
+            }
+            let result = try MCPPreferences.apply(name, args)
+            if name == "describe_settings" || name == "validate_settings" {
+                let current = try MCPConfiguration.read(home: .current).raw
+                if mcp.workspace.settingsRevision?.config != current {
+                    mcp.workspace.settingsRevision = (UUID().uuidString, current)
+                }
+                var response = result.object ?? [:]
+                response["settings_revision"] = .optional(mcp.workspace.settingsRevision?.id)
+                return .object(response)
+            }
+            if name == "update_settings" { settingsApplier?.configChanged() }
+            return result
+        }
+        if let modelID = try args.string("model_id") {
+            guard Platform.supportsLocalModels, let model = ModelStorage().all().first(where: { $0.name == modelID }) else { throw invalid }
+            if name == "delete_model" {
+                window.navigate(.storage)
+                window.bringToFront()
+                try window.settings.requestModelDeletion(model)
+            } else {
+                try window.settings.setup.changeModelDownload(model, cancel: name == "cancel_model_download")
+            }
+            return .object(["state": .string("requested")])
+        }
+        if name == "list_models" {
+            let storage = ModelStorage()
+            let models = Platform.supportsLocalModels ? storage.all() : []
+            return .object(["items": .array(models.map { model in
+                .object(["model_id": .string(model.name), "installed": .bool(storage.isReady(model)),
+                         "size_bytes": .int(model.bytes)])
+            })])
+        }
+        let workspace = mcp.workspace
+        if let result = try await macOperation(name, args, runtime) { return result }
+        if name == "read_live_transcript" {
+            guard let session, try args.string("meeting_id") == MCPContract.meetingID(root: root, relative: session.dir.lastPathComponent) else { throw changed }
+            let snapshot = await liveTranscription.snapshot
+            try runtime.check()
+            guard self.session === session, workspace.grants.contains("live"), snapshot.isRecording else { throw changed }
+            let offset = try args.integer("offset") ?? 0
+            let limit = try args.integer("limit", range: 1...100) ?? 20
+            let page: [MCPJSON] = snapshot.entries.dropFirst(offset).prefix(limit).map { entry in
+                switch entry {
+                case .resumed: return .object(["resumed": .bool(true)])
+                case .speech(let block):
+                    return .object(["speaker": .string(block.speaker.label), "text": .string(block.text),
+                        "start_ms": .int(block.startMilliseconds), "provisional": .bool(block.isProvisional)])
+                }
+            }
+            return .object(["items": .array(page), "total": .int(snapshot.entries.count)])
+        }
+        if name == "preview_import" {
+            workspace.media = nil
+            guard let selected = MediaImportPicker.choose(), !selected.isEmpty else { throw changed }
+            try runtime.check()
+            guard workspace.grants.contains("imports") else { throw MCPFailure(.permissionDenied) }
+            let files = try selected.map(MCPWorkspace.Input.init)
+            let id = UUID().uuidString
+            guard Set(files.map(\.url)).count == files.count else { throw invalid }
+            workspace.media = (id, ContinuousClock.now.advanced(by: .seconds(300)), files,
+                               try MCPConfiguration.read(home: .current).raw)
+            return .object(["preview_id": .string(id), "files": .array(files.map { .string($0.url.lastPathComponent) })])
+        }
+        if name == "start_import" {
+            guard let preview = workspace.media, preview.id == (try args.string("preview_id")),
+                  preview.expires > .now, preview.config == (try MCPConfiguration.read(home: .current)).raw, importOperationID == nil else { throw changed }
+            workspace.media = nil
+            guard try preview.files.allSatisfy({ try MCPWorkspace.Input($0.url) == $0 }) else { throw changed }
+            importFiles(preview.files.map(\.url))
+            guard let job = importOperationID else { throw changed }
+            workspace.importJob = (job, .object(["state": .string("running")]))
+            return .object(["job_id": .string(job.uuidString)])
+        }
+        if name == "get_import" || name == "cancel_import" {
+            guard let job = workspace.importJob, job.id.uuidString == (try args.string("job_id")) else { throw changed }
+            if name == "get_import" { return job.result }
+            guard job.id == importOperationID else { throw changed }
+            cancelImport()
+            return ok
+        }
+        if name == "get_app_info" {
+            return .object(["version": .string(Runtime.appBundle?.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development"),
+                "source": .string(AboutPage.sourceRepository), "support": .string(AboutPage.supportPage),
+                "licenses": .string(AboutPage.originPage)])
+        }
+        if name == "check_for_updates" {
+            checkForUpdates(showAbout: true)
+            return .object(["state": .string("requested")])
+        }
+        if name == "request_local_action" {
+            let request = UUID()
+            switch try args.string("operation") {
+            case "quit":
+                func idle() -> Bool {
+                    !isStopping && session == nil && mediaImportTask == nil && !cleanup.isRunning &&
+                    !window.settings.setup.hasModelDownloads && operations.snapshot().isEmpty
+                }
+                guard workspace.pendingQuit == nil, idle() else { throw changed }
+                workspace.pendingQuit = request
+                defer { if workspace.pendingQuit == request { workspace.pendingQuit = nil } }
+                let alert = NSAlert()
+                alert.messageText = localised("An MCP client requests quitting Verbemo", "Клиент MCP просит завершить Verbemo")
+                alert.addButton(withTitle: localised("Cancel", "Отмена"))
+                alert.addButton(withTitle: localised("Quit Verbemo", "Завершить Verbemo"))
+                guard alert.runModal() == .alertSecondButtonReturn else {
+                    return .object(["request_id": .string(request.uuidString), "state": .string("declined")])
+                }
+                try runtime.check()
+                guard workspace.pendingQuit == request, idle(), workspace.grants.contains("navigation") else { throw changed }
+                Task { @MainActor [weak self] in
+                    guard let self, workspace.grants.contains("navigation"), idle() else { return }
+                    self.shutdown()
+                }
+            case "login_items": LoginItem.openSettings()
+            case "config_folder": NSWorkspace.shared.open(Home.current.configDirectory)
+            case "setup", "audio_test": showSetup()
+            case "microphone": window.navigate(.recording); window.bringToFront()
+            case "mcp": window.navigate(.mcp); window.bringToFront()
+            case "storage": window.navigate(.storage); window.bringToFront()
+            case "recording_folder": openFolder()
+            default: throw invalid
+            }
+            return .object(["request_id": .string(request.uuidString), "state": .string("requested")])
+        }
+        if name == "control_playback" {
+            guard let id = try args.string("meeting_id") else { throw invalid }
+            try recordings.controlMCPPlayback(id, args)
+            return ok
+        }
+        if name == "open_app_view" {
+            guard let page = ApplicationNavigationState.Destination(rawValue: try args.string("view") ?? "") else { throw invalid }
+            if let id = try args.string("meeting_id") {
+                guard page == .allMeetings else { throw invalid }
+                let relative = try await Task.detached { try MCPLibrary.meeting(id, runtime: runtime, includeArchives: false).relative }.value
+                try runtime.check()
+                guard workspace.grants.contains("navigation") else { throw MCPFailure(.permissionDenied) }
+                window.navigate(page)
+                guard await recordings.reveal(root.appendingPathComponent(relative, isDirectory: true)) else { throw changed }
+            } else { window.navigate(page) }
+            window.bringToFront()
+            return ok
+        }
+        let title = try args.string("title")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let title, title.isEmpty || title.count > 512 || title.contains(where: { $0.isNewline }) { throw invalid }
+        if name == "start_recording" || name == "start_calendar_recording" {
+            let context: MeetingContext
+            if name == "start_calendar_recording" {
+                guard workspace.grants.contains("calendar") else { throw MCPFailure(.permissionDenied) }
+                guard let choice = workspace.calendarChoices[try args.string("selection_id") ?? ""] else { throw changed }
+                let event = try await calendar.resolve(choice)
+                try runtime.check()
+                guard workspace.grants.contains("calendar"), workspace.grants.contains("recording") else { throw changed }
+                context = recordingContext(meeting: event)
+            } else { context = currentContext() }
+            guard session == nil, SetupPermissions.microphone() == .granted else { throw changed }
+            autoRecord.noteManualStart()
+            guard startSession(trigger: .manual, context: context, title: title), let session else {
+                throw MCPFailure(.artifactNotReady)
+            }
+            return .object(["meeting_id": .string(MCPContract.meetingID(root: root, relative: session.dir.lastPathComponent))])
+        }
+        if name == "undo_deletion" {
+            guard let token = UUID(uuidString: try args.string("deletion_id") ?? ""),
+                  recordings.undoMCPDeletion(token) else { throw changed }
+            return ok
+        }
+        let pending: MCPWorkspace.Preview?
+        if name == "delete_meetings" || name == "start_processing" {
+            guard let ticket = mcp.workspace.preview, ticket.id.uuidString == (try args.string("preview_id")),
+                  ticket.expires > .now, ticket.config == (try MCPConfiguration.read(home: .current)).raw,
+                  ticket.operation == (try args.string("operation") ?? "delete") else { throw changed }
+            mcp.workspace.preview = nil
+            pending = ticket
+        } else { pending = nil }
+        guard let id = try pending?.meeting ?? args.string("meeting_id") else { throw invalid }
+        if name == "change_recording" {
+            guard let session, id == MCPContract.meetingID(root: root, relative: session.dir.lastPathComponent) else { throw changed }
+            switch try args.string("operation") {
+            case "pause" where !session.isPaused: togglePause()
+            case "resume" where session.isPaused: togglePause()
+            case "stop": perform(.stop)
+            case "rename":
+                guard let title else { throw invalid }
+                try session.rename(to: title)
+                window.recordingTitle = title
+                updateActiveRecording()
+            default: throw invalid
+            }
+            return ok
+        }
+        guard let revision = try pending?.revision ?? args.string("revision") else { throw invalid }
+        let version = try args.string("version_id")
+        let relative = try await Task.detached {
+            let item = try MCPLibrary.meeting(id, runtime: runtime, retainedVersion: "", calendarDetails: true)
+            guard version == nil || item.current.id == version else { throw changed }
+            guard item.revision == revision, item.recordingState == nil, runtime.processing[item.relative] == nil else { throw changed }
+            return item.relative
+        }.value
+        try runtime.check()
+        guard let scope = MCPWorkspace.scopes[name], mcp.workspace.grants.contains(scope),
+              !isStopping, pendingRoot == nil, MCPContract.normalizedRoot(root) == runtime.root,
+              session?.dir.lastPathComponent != relative, !recordings.mcpPendingDeletion.contains(relative) else { throw changed }
+        let dir = root.appendingPathComponent(relative, isDirectory: true)
+        guard !recordings.isBusy(dir), (try dir.resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink == false else { throw changed }
+        switch name {
+        case "preview_deletion", "preview_processing":
+            let operation = try args.choice("operation", ["finish", "retranscribe", "summary", "fragment", "retry_diarization", "skip_diarization"]) ?? "delete"
+            let engine = try args.string("engine")
+            if let engine {
+                guard operation == "retranscribe",
+                      MeetingLibraryController.retranscriptionEngines.contains(where: { $0.id == engine }) else { throw invalid }
+            }
+            var range: RecordingRange?
+            var plan: String?
+            if operation == "fragment" {
+                guard let start = try args.integer("start_ms"), let end = try args.integer("end_ms") else { throw invalid }
+                let selected = RecordingRange(startMs: start, endMs: end)
+                try selected.validate()
+                range = selected
+                plan = try RecordingFragments.plan(in: dir, range: selected).rawValue
+            } else if args.values["start_ms"] != nil || args.values["end_ms"] != nil { throw invalid }
+            let preview = MCPWorkspace.Preview(meeting: id, revision: revision, operation: operation,
+                config: try MCPConfiguration.read(home: .current).raw, range: range, engine: engine)
+            mcp.workspace.preview = preview
+            return .object(["preview_id": .string(preview.id.uuidString), "meeting_id": .string(id),
+                "operation": .string(operation), "expires_seconds": .int(300),
+                "fragment_plan": .optional(plan), "engine": .string(engine ?? EngineResolver.configuredEngine(for: dir)),
+                "summary_backend": .string(Config.string(.summaryBackend, in: Config.raw())),
+                "may_send_data": .bool(true), "undo_ms": operation == "delete" ? .int(6500) : .null])
+        case "delete_meetings":
+            return .object(["deletion_id": .string(try recordings.scheduleMCPDeletion(dir).uuidString), "undo_ms": .int(6500)])
+        case "set_meeting_event":
+            let event: CalendarWatcher.Meeting?
+            if try args.string("operation") == "unlink" {
+                guard args.values["selection_id"] == nil else { throw invalid }
+                event = nil
+            } else {
+                guard try args.string("operation") == "link",
+                      let selected = workspace.calendarChoices[try args.string("selection_id") ?? ""] else { throw invalid }
+                event = try await calendar.resolve(selected)
+            }
+            try runtime.check()
+            guard workspace.grants.contains("calendar"), !recordings.isBusy(dir) else { throw changed }
+            try MeetingCalendarMetadata.associate(event, in: dir)
+            EventAction.notify("meeting.updated", in: dir)
+        case "assign_speaker":
+            guard let speaker = try args.string("speaker_id") else { throw invalid }
+            let display = try args.string("name")
+            let person = try args.string("participant_id")
+            guard display == nil || person == nil else { throw invalid }
+            let participant = MeetingCalendarMetadata.read(from: dir)?.participants.first { $0.id == person }
+            guard person == nil || participant != nil else { throw invalid }
+            try PostProcessor.setSpeakerParticipant(speaker, participant: participant, name: display, in: dir)
+            EventAction.notify("meeting.updated", in: dir)
+        case "rename_meeting":
+            guard let title else { throw invalid }
+            try SessionState.amend(dir, with: ["title": title])
+            EventAction.notify("meeting.updated", in: dir)
+        case "set_summary_instruction":
+            guard let value = try args.string("instruction") else { throw invalid }
+            try MeetingSummaryInstruction.save(value, in: dir)
+        case "start_processing":
+            switch try args.string("operation") {
+            case "retry_diarization":
+                guard let retry = recordings.onRetryDiarization else { throw changed }
+                try await retry(dir)
+            case "skip_diarization":
+                guard let skip = recordings.onSkipDiarization else { throw changed }
+                try await skip(dir)
+            case "fragment":
+                guard let range = pending?.range else { throw invalid }
+                let plan = try RecordingFragments.plan(in: dir, range: range)
+                let choice = TranscriptVersions.Request.capture(engine: EngineResolver.configuredEngine(for: dir))
+                let request = RecordingFragments.request(engine: choice.engine, diarization: choice.diarization,
+                    range: range, summaryInstruction: nil, plan: plan)
+                guard MeetingLibraryController.markForRetranscription(dir, engine: choice.engine, request: request) == nil else { throw changed }
+                catchUp()
+            case "finish":
+                let result = await PostProcessor.finishManually(dir)
+                guard result.succeeded else { throw MCPFailure(.artifactNotReady) }
+            case "retranscribe":
+                guard MeetingLibraryController.markForRetranscription(dir, engine: pending?.engine) == nil else { throw changed }
+                catchUp()
+            case "summary": try await PostProcessor.regenerateSummary(dir)
+            default: throw invalid
+            }
+        default: throw invalid
+        }
+        recordings.sessionsChanged()
+        return ok
+    }
+}
+
+extension AppController {
+    private func macOperation(_ name: String, _ args: MCPArguments, _ runtime: MCPLibrary.Runtime) async throws -> MCPJSON? {
+        let invalid = MCPFailure(.invalidParams)
+        let changed = MCPFailure(.contentChanged)
+        let workspace = mcp.workspace
+        switch name {
+        case "get_ktalk_status":
+            let enabled = Config.ktalkIntegration().enabled
+            return .object(["enabled": .bool(enabled), "busy": .bool(ktalkLaunchTask != nil),
+                "connection": .string(enabled ? String(describing: callIntegrations.connection) : "disabled")])
+        case "request_ktalk_setup":
+            window.navigate(.ktalk)
+            window.bringToFront()
+            try window.settings.requestKTalkSetup()
+            return .object(["state": .string("requested")])
+        case "list_calendars":
+            guard calendar.authorized, let available = calendar.availableCalendars() else { throw MCPFailure(.permissionDenied) }
+            let selected = Set(calendar.selectedCalendars().map(\.calendarIdentifier))
+            return .object(["items": .array(available.map { item in
+                .object(["calendar_id": .string(item.calendarIdentifier), "name": .string(item.title),
+                         "selected": .bool(selected.contains(item.calendarIdentifier))])
+            })])
+        case "suggest_user_emails":
+            guard calendar.authorized else { throw MCPFailure(.permissionDenied) }
+            return .object(["items": .array(calendar.ownEmailAddresses().map(MCPJSON.string))])
+        case "search_calendar_events":
+            guard calendar.authorized else { throw MCPFailure(.permissionDenied) }
+            guard let date = MCPContract.date(try args.string("date") ?? "") else { throw invalid }
+            let events = try await calendar.search(.init(date: date, text: args.string("query") ?? ""))
+            try runtime.check()
+            guard workspace.grants.contains("calendar") else { throw MCPFailure(.permissionDenied) }
+            workspace.calendarChoices.removeAll()
+            let formatter = ISO8601DateFormatter()
+            let items: [MCPJSON] = events.map { event in
+                let token = UUID().uuidString
+                workspace.calendarChoices[token] = event
+                return .object(["selection_id": .string(token), "title": .string(event.title),
+                                "start": .string(formatter.string(from: event.start)), "end": .string(formatter.string(from: event.end))])
+            }
+            return .object(["items": .array(items)])
+        case "list_processing_operations":
+            let items: [MCPJSON] = operations.snapshot().compactMap { task in
+                guard let dir = task.session, dir.deletingLastPathComponent().standardizedFileURL == runtime.root else { return nil }
+                return .object(["operation_id": .string(task.id.uuidString), "stage": .string(String(describing: task.kind)),
+                    "state": .string(String(describing: task.state)), "meeting_id": .string(MCPContract.meetingID(root: root, relative: dir.lastPathComponent))])
+            }
+            return .object(["items": .array(items)])
+        case "cancel_job":
+            guard let id = UUID(uuidString: try args.string("operation_id") ?? ""),
+                  let task = operations.snapshot().first(where: { $0.id == id }),
+                  task.session?.deletingLastPathComponent().standardizedFileURL == runtime.root else { throw changed }
+            operations.cancel(id)
+            return .object(["state": .string("requested")])
+        case "preview_merge":
+            guard let ids = try args.strings("meeting_ids"), (2...100).contains(ids.count), Set(ids).count == ids.count else { throw invalid }
+            workspace.merge = nil
+            let plan = try await Task.detached {
+                let dirs = try ids.map { id in
+                    let meeting = try MCPLibrary.meeting(id, runtime: runtime, includeArchives: false)
+                    guard meeting.recordingState == nil, runtime.processing[meeting.relative] == nil else { throw changed }
+                    return runtime.root.appendingPathComponent(meeting.relative, isDirectory: true)
+                }
+                return try RecordingMerge.inspect(dirs)
+            }.value
+            try runtime.check()
+            guard workspace.grants.contains("meetings") else { throw MCPFailure(.permissionDenied) }
+            let id = UUID().uuidString
+            workspace.merge = (id, ContinuousClock.now.advanced(by: .seconds(300)), plan)
+            return .object(["preview_id": .string(id), "duration_ms": .int(plan.durationMs),
+                "items": .array(plan.parts.map { .string(MCPContract.meetingID(root: root, relative: $0.dir.lastPathComponent)) })])
+        case "merge_recordings":
+            guard let ticket = workspace.merge, ticket.id == (try args.string("preview_id")), ticket.expires > .now else { throw changed }
+            workspace.merge = nil
+            let dirs = ticket.plan.parts.map(\.dir)
+            guard !dirs.contains(where: { recordings.isBusy($0) || runtime.pendingDeletion($0.lastPathComponent) }) else { throw changed }
+            let worker = Task.detached { [operations] in
+                try runtime.check()
+                return try RecordingMerge.create(dirs, in: runtime.root, operations: operations, expected: ticket.plan)
+            }
+            let result = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            recordings.sessionsChanged()
+            return .object(["meeting_id": .string(MCPContract.meetingID(root: root, relative: result.lastPathComponent))])
+        case "preview_cleanup":
+            workspace.cleanup = nil
+            let plan = try cleanup.selection()
+            let id = UUID().uuidString
+            workspace.cleanup = (id, ContinuousClock.now.advanced(by: .seconds(300)), plan)
+            let meetings = plan.meetings.keys.sorted().map { MCPJSON.string(MCPContract.meetingID(root: root, relative: $0)) }
+            return .object(["preview_id": .string(id), "mode": .string(plan.policy.mode.rawValue),
+                            "days": .int(plan.policy.days), "meeting_ids": .array(meetings)])
+        case "apply_cleanup":
+            guard let ticket = workspace.cleanup, ticket.id == (try args.string("preview_id")),
+                  ticket.expires > .now, try cleanup.selection() == ticket.plan else { throw changed }
+            workspace.cleanup = nil
+            guard cleanup.request(approved: ticket.plan) != nil else { throw changed }
+            return .object(["state": .string("requested")])
+        case "get_cleanup_report":
+            return .object(["running": .bool(cleanup.isRunning),
+                "moved": cleanup.lastCounts.map { .int($0.moved) } ?? .null,
+                "failed": cleanup.lastCounts.map { .int($0.failed) } ?? .null,
+                "skipped": cleanup.lastCounts.map { .int($0.skipped) } ?? .null,
+                "available": .bool(FileManager.default.fileExists(atPath: cleanup.reportURL.path))])
+        default: return nil
+        }
     }
 }
