@@ -148,8 +148,12 @@ jobs:
                   print(f'{key}={value}', file=stream)
           PY
 
+  # A verified PR intentionally skips validate, and dispatch skips evidence.
+  # Use explicit direct dependency checks throughout so an indirect skip
+  # cannot suppress builds or publication after resolve has admitted a release.
   macos:
-    if: needs.resolve.outputs.release != 'false'
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.release != 'false'
     needs: resolve
     runs-on: macos-26
     timeout-minutes: 120
@@ -255,7 +259,8 @@ jobs:
   windows:
     outputs:
       artifact_id: ${{ steps.artifacts.outputs.artifact-id }}
-    if: needs.resolve.outputs.release != 'false'
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.release != 'false'
     needs: resolve
     runs-on: windows-2025
     timeout-minutes: 120
@@ -320,6 +325,9 @@ jobs:
           retention-days: 7
 
   aggregate:
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' &&
+      needs.macos.result == 'success' && needs.windows.result == 'success'
     needs: [resolve, macos, windows]
     runs-on: ubuntu-latest
     steps:
@@ -352,6 +360,7 @@ jobs:
 
   publish:
     if: >-
+      !cancelled() && needs.resolve.result == 'success' && needs.aggregate.result == 'success' &&
       (github.event_name == 'push' || inputs.operation == 'auto' || inputs.operation == 'publish') &&
       needs.resolve.outputs.release != 'false'
     needs: [resolve, aggregate]

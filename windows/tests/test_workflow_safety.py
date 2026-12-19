@@ -55,7 +55,7 @@ class CommonReleaseWorkflowTests(unittest.TestCase):
     def test_both_platforms_are_enabled_and_downloaded_by_exact_id(self):
         ci, release = workflow('ci.yml'), workflow('release.yml')
         self.assertEqual(ci['jobs']['windows']['if'], "needs.changes.outputs.windows_test == 'true'")
-        self.assertEqual(release['jobs']['windows']['if'], "needs.resolve.outputs.release != 'false'")
+        self.assertEqual(release['jobs']['windows']['if'], "!cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.release != 'false'")
         for data, sources, consumer in ((ci, ('macos-build', 'windows-build'), 'preview'),
                                         (release, ('macos', 'windows'), 'aggregate')):
             for source in sources:
@@ -117,7 +117,7 @@ class CommonReleaseWorkflowTests(unittest.TestCase):
         jobs = data['jobs']
         self.assertEqual(jobs['resolve']['outputs']['release'], '${{ steps.version.outputs.release }}')
         for platform in ('macos', 'windows'):
-            self.assertEqual(jobs[platform]['if'], "needs.resolve.outputs.release != 'false'")
+            self.assertEqual(jobs[platform]['if'], "!cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.release != 'false'")
         self.assertIn("needs.resolve.outputs.release != 'false'", jobs['publish']['if'])
         self.assertEqual(jobs['publish']['permissions'], {'contents': 'write', 'actions': 'write'})
         continuation = next(s for s in jobs['publish']['steps'] if s.get('name') == 'Release changes merged during this build')
@@ -252,6 +252,15 @@ else:
         writers = {name for name, job in data['jobs'].items() if job.get('permissions', {}).get('contents') == 'write'}
         self.assertEqual(writers, {'resolve', 'publish', 'resume'})
         self.assertFalse((ROOT / '.github/workflows/windows-beta.yml').exists())
+
+    def test_intentional_ancestor_skips_do_not_suppress_the_release(self):
+        jobs = workflow('release.yml')['jobs']
+        for name in ('macos', 'windows', 'aggregate', 'publish'):
+            guard = jobs[name]['if']
+            self.assertIn('!cancelled()', guard)
+            needs = jobs[name]['needs']
+            for dependency in ([needs] if isinstance(needs, str) else needs):
+                self.assertIn(f"needs.{dependency}.result == 'success'", guard)
 
     def test_both_builds_use_one_resolved_commit_with_full_history(self):
         jobs = workflow('release.yml')['jobs']
