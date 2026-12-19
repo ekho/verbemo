@@ -32,7 +32,7 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
         ["cancel_import"] = new("Cancel the active import started via MCP.", ["job_id", "confirm"], []),
         ["get_app_info"] = new("Get version and project, support and license links.", [], [], false),
         ["check_for_updates"] = new("Open the native update check with user approval.", ["confirm"], []),
-        ["request_local_action"] = new("Request setup, microphone, mcp, storage or recording_folder in the local UI. Permissions remain local.", ["operation", "confirm"], []),
+        ["request_local_action"] = new("Request setup, audio_test, microphone, login_items, config_folder, mcp, storage, recording_folder or quit. Quit requires local approval while idle.", ["operation", "confirm"], []),
         ["control_playback"] = new("Control the selected meeting: play, seek, pause, stop, speed or volume. Use start_ms for seek, value string for speed or volume 0 to 1.", ["meeting_id", "operation"], ["start_ms", "value"]),
         ["download_model"] = new("Start downloading a model from list_models after confirmation.", ["model_id", "confirm"], []),
         ["cancel_model_download"] = new("Cancel a model download.", ["model_id", "confirm"], []),

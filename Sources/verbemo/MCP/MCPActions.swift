@@ -42,7 +42,7 @@ enum MCPActions {
 
         Command(name: "get_app_info", description: "Get version and project, support and license links.", required: [], optional: []),
         Command(name: "check_for_updates", description: "Open the native update check with user approval.", required: ["confirm"], optional: []),
-        Command(name: "request_local_action", description: "Request setup, microphone, mcp, storage or recording_folder in the local UI. Permissions remain local.", required: ["operation", "confirm"], optional: []),
+        Command(name: "request_local_action", description: "Request setup, audio_test, microphone, login_items, config_folder, mcp, storage, recording_folder or quit. Quit requires local approval while idle.", required: ["operation", "confirm"], optional: []),
         Command(name: "control_playback", description: "Control the selected meeting: play, seek, pause, stop, speed or volume. Use start_ms for seek, value string for speed or volume 0 to 1.", required: ["meeting_id", "operation"], optional: ["start_ms", "value"]),
 
         Command(name: "read_live_transcript", description: "Read a page of provisional speech for the active meeting. Re-read provisional rows because they may change.", required: ["meeting_id"], optional: ["offset", "limit"]),

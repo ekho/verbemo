@@ -136,10 +136,20 @@ import enum MCP.Version
                 params: .object(["name": .string(name), "arguments": .object(values)]))
             return try #require(response["result"])
         }
+        let quit: [String: MCPJSON] = ["operation": .string("quit"), "confirm": .bool(true)]
+        #expect(try await invoke("request_local_action", quit)["isError"] == .bool(true))
+        try grant("navigation")
+        for (operation, confirm) in [("quit", false), ("shell", true)] {
+            let response = try await wire(port: 55318, token: token, method: "tools/call",
+                params: .object(["name": .string("request_local_action"), "arguments": .object([
+                    "operation": .string(operation), "confirm": .bool(confirm)])]))
+            #expect(response["error"]?["code"] == .int(-32602))
+        }
+        try grant("navigation", false)
         let settings: [String: MCPJSON] = ["key": .string("user_name"), "value": .string("Synthetic QA"), "confirm": .bool(true)]
         #expect(try await invoke("update_settings", settings)["isError"] == .bool(true))
         try grant("settings")
-        for key in ["auto_record.enabled", "summary.enabled", "live_transcription.enabled"] {
+        for key in ["auto_record.enabled", "summary.enabled", "live_transcription.enabled", "cleanup.days"] {
             #expect(try await invoke("update_settings", ["key": .string(key), "value": .string("true"),
                 "confirm": .bool(true)])["isError"] == .bool(true))
         }

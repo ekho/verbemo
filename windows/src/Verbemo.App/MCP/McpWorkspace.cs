@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using System.Windows;
+using static Verbemo.Core.Localization.Localized;
 using Verbemo.Core.MCP;
 using Verbemo.Core.Processing;
 using Verbemo.Core.Configuration;
@@ -96,8 +97,11 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
         }
     }
 
+    private string? pendingQuit;
+
     internal void DiscardPreview()
     {
+        Interlocked.Exchange(ref pendingQuit, null);
         Interlocked.Exchange(ref preview, null);
         Interlocked.Exchange(ref settingsRevision, null);
         Interlocked.Exchange(ref selection, null);
@@ -258,9 +262,31 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
                     _ = App.CheckForUpdatesAsync();
                     return new JsonObject { ["state"] = "requested" };
                 case "request_local_action":
+                    var request = Guid.NewGuid().ToString();
                     switch (operation)
                     {
-                        case "setup": App.ShowSetup(); break;
+                        case "quit":
+                            bool Idle() => !app.State.IsRecording && !app.IsProcessing && importing == null &&
+                                !ModelCatalog.Models.Keys.Any(app.IsLocalModelDownloading);
+                            if (!Idle() || Interlocked.CompareExchange(ref pendingQuit, request, null) != null) throw changed;
+                            try
+                            {
+                                if (System.Windows.MessageBox.Show(
+                                    T("An MCP client requests quitting Verbemo. Quit?", "Клиент MCP просит завершить Verbemo. Выйти?"),
+                                    "Verbemo", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+                                    return new JsonObject { ["request_id"] = request, ["state"] = "declined" };
+                                runtime.Check();
+                                if (Volatile.Read(ref pendingQuit) != request || !Grants.ContainsKey("navigation") || !Idle()) throw changed;
+                                _ = Application.Current.Dispatcher.InvokeAsync(async () =>
+                                {
+                                    if (Idle() && Grants.ContainsKey("navigation")) await App.QuitAsync();
+                                });
+                            }
+                            finally { Interlocked.CompareExchange(ref pendingQuit, null, request); }
+                            break;
+                        case "config_folder": VerbemoRuntime.Open(System.IO.Path.GetDirectoryName(app.ConfigPath)!); break;
+                        case "login_items": VerbemoRuntime.Open("ms-settings:startupapps"); break;
+                        case "setup" or "audio_test": App.ShowSetup(); break;
                         case "microphone": MicrophoneAccess.OpenSettings(); break;
                         case "mcp" or "storage":
                             if (Application.Current.MainWindow is not ApplicationWindow target) throw changed;
@@ -270,7 +296,7 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
                         case "recording_folder": VerbemoRuntime.Open(runtime.Root); break;
                         default: throw invalid;
                     }
-                    return new JsonObject { ["state"] = "requested" };
+                    return new JsonObject { ["request_id"] = request, ["state"] = "requested" };
                 case "control_playback":
                     if (Application.Current.MainWindow is not ApplicationWindow main) throw changed;
                     main.Library.Player.Control(runtime.Root, id!, args);

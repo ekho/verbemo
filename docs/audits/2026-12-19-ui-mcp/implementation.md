@@ -18,7 +18,7 @@
 | 28–29 | list_models, download_model, cancel_model_download, delete_model, на Mac настройки очистки, preview_cleanup, apply_cleanup и get_cleanup_report | Локальная политика и немедленный запуск разделены. Подробный отчёт с путями остаётся на Mac |
 | 30–35 | Инструменты обработчиков и доставок из 0.35.0, test_webhook_draft, расширенные результаты архива | Поиск фильтрует видимый список. Изменение набора отправки требует явных исключений |
 | 36 | get_ktalk_status, request_ktalk_setup, get_settings на Mac | Запуск и перезапуск требуют локального подтверждения |
-| 37–39 | get_capabilities, open_app_view, get_app_info, check_for_updates, request_local_action | Копирование и ротация токена, выдача доступа, автозапуск, выход и установка остаются локальными |
+| 37–39 | get_capabilities, open_app_view, get_app_info, check_for_updates, request_local_action | Копирование и ротация токена, выдача доступа, автозапуск и установка остаются локальными. Выход требует подтверждения на компьютере |
 
 ## Проверки и ограничения
 

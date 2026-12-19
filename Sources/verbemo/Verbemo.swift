@@ -1510,15 +1510,39 @@ extension AppController {
             return .object(["state": .string("requested")])
         }
         if name == "request_local_action" {
+            let request = UUID()
             switch try args.string("operation") {
-            case "setup": showSetup()
+            case "quit":
+                func idle() -> Bool {
+                    !isStopping && session == nil && mediaImportTask == nil && !cleanup.isRunning &&
+                    !window.settings.setup.hasModelDownloads && operations.snapshot().isEmpty
+                }
+                guard workspace.pendingQuit == nil, idle() else { throw changed }
+                workspace.pendingQuit = request
+                defer { if workspace.pendingQuit == request { workspace.pendingQuit = nil } }
+                let alert = NSAlert()
+                alert.messageText = localised("An MCP client requests quitting Verbemo", "Клиент MCP просит завершить Verbemo")
+                alert.addButton(withTitle: localised("Cancel", "Отмена"))
+                alert.addButton(withTitle: localised("Quit Verbemo", "Завершить Verbemo"))
+                guard alert.runModal() == .alertSecondButtonReturn else {
+                    return .object(["request_id": .string(request.uuidString), "state": .string("declined")])
+                }
+                try runtime.check()
+                guard workspace.pendingQuit == request, idle(), workspace.grants.contains("navigation") else { throw changed }
+                Task { @MainActor [weak self] in
+                    guard let self, workspace.grants.contains("navigation"), idle() else { return }
+                    self.shutdown()
+                }
+            case "login_items": LoginItem.openSettings()
+            case "config_folder": NSWorkspace.shared.open(Home.current.configDirectory)
+            case "setup", "audio_test": showSetup()
             case "microphone": window.navigate(.recording); window.bringToFront()
             case "mcp": window.navigate(.mcp); window.bringToFront()
             case "storage": window.navigate(.storage); window.bringToFront()
             case "recording_folder": openFolder()
             default: throw invalid
             }
-            return .object(["state": .string("requested")])
+            return .object(["request_id": .string(request.uuidString), "state": .string("requested")])
         }
         if name == "control_playback" {
             guard let id = try args.string("meeting_id") else { throw invalid }

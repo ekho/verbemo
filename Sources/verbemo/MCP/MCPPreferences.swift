@@ -56,7 +56,7 @@ enum MCPPreferences {
                   !secret.contains(where: { $0.isNewline }) else { throw invalid }
             let slot = provider == "anthropic" ? Credentials.summarySlot(for: "anthropic-api", in: Config.raw())
                 : Credentials.transcriptionSlot(for: provider, in: Config.raw())
-            guard slot.isVerbemos else { throw MCPFailure(.permissionDenied) }
+            guard slot.isVerbemos, !slot.isNamedInConfig else { throw MCPFailure(.permissionDenied) }
             try Credentials.writeSecret(secret, to: slot.path)
             return .object(["configured": .bool(true)])
         }

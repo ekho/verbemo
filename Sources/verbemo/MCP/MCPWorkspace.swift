@@ -82,7 +82,9 @@ import Foundation
     var calendarChoices: [String: CalendarWatcher.Meeting] = [:]
     var merge: (id: String, expires: ContinuousClock.Instant, plan: RecordingMerge.Plan)?
     var cleanup: (id: String, expires: ContinuousClock.Instant, plan: RecordingCleanupController.Selection)?
+    var pendingQuit: UUID?
     func invalidate() {
+        pendingQuit = nil
         settingsRevision = nil
         preview = nil
         media = nil
