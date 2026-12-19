@@ -31,7 +31,7 @@ internal sealed class SettingsContentView
             !runtime.ConfigUnreadable, runtime.Mcp.Status, runtime.Mcp.ActiveEndpoint, runtime.Settings.Mcp.AllowEventChanges),
             runtime.SetMcpEnabled, port => runtime.Update(settings => settings.Mcp.Port = port),
             runtime.Mcp.ReadToken, runtime.Mcp.RotateAsync, Path.Combine(AppContext.BaseDirectory, "Verbemo.exe"),
-            setPermission: value => runtime.Update(settings => settings.Mcp.AllowEventChanges = value));
+            setPermission: value => runtime.Update(settings => settings.Mcp.AllowEventChanges = value), workspace: runtime.Mcp.Workspace);
         var primary = form.ExtractSettingsPages();
         foreach (var destination in EditorPaths.Keys)
         {

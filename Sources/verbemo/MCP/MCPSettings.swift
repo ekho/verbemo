@@ -11,6 +11,8 @@ struct MCPSettings: Sendable {
     }
     // Export policy is deliberate: new schema entries remain private until reviewed here.
     private static let exportedKeys: Set<String> = [
+        "cleanup.mode", "cleanup.days", "call_integrations.ktalk.enabled", "call_integrations.ktalk.space_url",
+        "call_integrations.ktalk.accessibility", "call_integrations.ktalk.launch_on_start",
         "recordings_dir", "transcription.enabled", "transcription.engine",
         "transcription.local_engine", "transcription.cloud", "transcription.openai.model",
         "transcription.model", "transcription.language", "transcription.local_diarization",
@@ -83,6 +85,7 @@ struct MCPSettings: Sendable {
         if let array = value.array, array.contains(where: { $0.string == nil }) { return .null }
         guard key.hasSuffix("_url"), let text = value.string else { return value }
         guard var url = URLComponents(string: text), ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return .null }
+        if key == "call_integrations.ktalk.space_url" { url.path = "" }
         url.user = nil; url.password = nil; url.query = nil; url.fragment = nil
         return .optional(url.string)
     }

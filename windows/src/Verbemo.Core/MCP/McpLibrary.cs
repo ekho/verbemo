@@ -47,7 +47,7 @@ public static class McpLibrary
         public required JsonArray Participants, Warnings; public required List<Version> Versions; public required List<Audio> Audio;
         public string? RecordingState, AudioError; public required Read Owner; public Version Current => Versions[0];
         public string? Started => Text(Meta["trigger"]) == "import" ? null : Date(Text(Meta["started"] ?? Meta["started_at"])) is not null ? Text(Meta["started"] ?? Meta["started_at"]) : null;
-        public JsonObject Card => new() { ["meeting_id"] = Id, ["title"] = (Meta["title"] ?? Meta["calendar"]?["title"])?.DeepClone(), ["started_at"] = Started, ["duration_seconds"] = Meta["duration_seconds"]?.DeepClone(), ["source"] = Meta["trigger"]?.DeepClone(), ["recording_state"] = RecordingState, ["participants"] = Participants.DeepClone(), ["has_transcript"] = Current.HasTranscript, ["has_summary"] = Current.HasSummary, ["summary_stale"] = Current.Stale, ["has_audio"] = AudioError is null ? JsonValue.Create(Audio.Count > 0) : null, ["participant_assignment"] = Current.Assignment(Participants).State, ["processing"] = Processing.DeepClone() };
+        public JsonObject Card => new() { ["meeting_id"] = Id, ["revision"] = Revision, ["title"] = (Meta["title"] ?? Meta["calendar"]?["title"])?.DeepClone(), ["started_at"] = Started, ["duration_seconds"] = Meta["duration_seconds"]?.DeepClone(), ["source"] = Meta["trigger"]?.DeepClone(), ["recording_state"] = RecordingState, ["participants"] = Participants.DeepClone(), ["has_transcript"] = Current.HasTranscript, ["has_summary"] = Current.HasSummary, ["summary_stale"] = Current.Stale, ["has_audio"] = AudioError is null ? JsonValue.Create(Audio.Count > 0) : null, ["participant_assignment"] = Current.Assignment(Participants).State, ["processing"] = Processing.DeepClone() };
         public HashSet<string> ExistingParticipants(HashSet<string> requested) => Owner.ParticipantIds(requested);
         public void Validate() => Owner.Validate(); public void Dispose() => Owner.Dispose();
     }
@@ -75,6 +75,15 @@ public static class McpLibrary
         if (root.Stamp != stamp) throw new McpFailure("content_changed");
         return new(meetings, warnings, Hash(Framed(new[] { stamp.Revision }.Concat(meetings.OrderBy(x => x.Id, StringComparer.Ordinal).Select(x => x.Id + ":" + x.Revision)).Append(Hash(Encode(warnings))))));
     }
+    public static string ResolveIdle(string id, string revision, Runtime runtime, string? version = null)
+    {
+        using var meeting = Get(id, runtime, calendarDetails: true);
+        if (version != null && meeting.Current.Id != version) throw new McpFailure("content_changed");
+        if (meeting.Revision != revision || meeting.RecordingState != null || runtime.Processing.ContainsKey(meeting.Relative)
+            || runtime.PendingDeletion(meeting.Relative)) throw new McpFailure("content_changed");
+        return Path.Combine(runtime.Root, meeting.Relative);
+    }
+
     internal static Meeting Get(string id, Runtime runtime, bool archives = true, bool transcriptOnly = false, bool calendarDetails = false)
     {
         if (!Regex.IsMatch(id, "^m_[0-9a-fA-F]{64}$")) throw new McpFailure("meeting_not_found"); runtime.Check();

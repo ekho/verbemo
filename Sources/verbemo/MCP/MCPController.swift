@@ -12,6 +12,7 @@ import Foundation
     private let snapshot: () -> Snapshot
     private var host: MCPHTTP?
     private var transition: Task<Void, Never>?
+    let workspace = MCPWorkspace()
     private var archive = MCPArchive()
     private var epoch = UUID()
     private var currentConfig: MCPConfiguration?
@@ -67,12 +68,14 @@ import Foundation
     }
     private func revoke() {
         archive = MCPArchive()
+        workspace.grants.removeAll()
         epoch = UUID(); host?.stopAdmission()
         let previous = transition, old = host
         transition = Task { await previous?.value; await old?.stop() }
         host = nil; listeningAddress = nil; currentConfig = nil; currentRoot = nil; currentToken = nil
     }
     func setEnabled(_ enabled: Bool) {
+        workspace.grants.removeAll()
         revoke()
         do {
             _ = try MCPConfiguration.read(home: home)
@@ -82,6 +85,7 @@ import Foundation
         } catch { status = "MCP closed — could not save local credentials/settings"; onChange?() }
     }
     func rotateToken() {
+        workspace.grants.removeAll()
         revoke()
         do { _ = try MCPCredentials(home: home).rotate(); refresh() }
         catch { status = "MCP closed — could not save token"; onChange?() }
@@ -140,8 +144,8 @@ import Foundation
             let pending = state.pendingDeletion
             let runtime = MCPLibrary.Runtime(root: state.root, port: config.port, recording: state.recording, processing: processing,
                 pendingDeletion: { pending.contains($0) }, cancelled: { scope.isCancelled || Task.isCancelled }, deadline: .distantFuture)
-            let settings = MCPSettings(raw: config.raw, effective: Self.effective(config, root: state.root), applied: applied, secretConfigured: ["mcp.token": true])
-            return MCPRequestContext(runtime: runtime, settings: settings, home: home, archive: archive)
+            let settings = MCPSettings(raw: read.raw, effective: Self.effective(read, root: state.root), applied: applied, secretConfigured: ["mcp.token": true])
+            return MCPRequestContext(runtime: runtime, settings: settings, home: home, archive: archive, workspace: workspace)
         } catch { revoke(); status = "MCP closed — configuration changed"; onChange?(); throw MCPFailure(.serverStopping) }
     }
     private static func effective(_ config: MCPConfiguration, root: URL) -> [String: MCPJSON] {

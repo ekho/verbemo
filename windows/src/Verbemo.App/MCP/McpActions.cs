@@ -9,13 +9,48 @@ namespace Verbemo.App.MCP;
 internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, WebhookQueue queue,
     Action<Action<AppSettings>> update, Func<string,bool>? deleting = null, Action<Guid>? wake = null)
 {
+    internal McpWorkspace? Workspace { get; init; }
     private readonly McpArchive archive = new(store, deleting ?? (_ => false), wake);
-    internal void ResetPreview() => archive.Reset();
+    internal void ResetPreview() { archive.Reset(); Workspace?.DiscardPreview(); }
     internal record Command(string Description, string[] Required, string[] Optional, bool Writes = true);
     private static readonly string[] Fields = ["name","events","enabled","script","url","auth","field","secret","sections","backfill_rate"];
     internal static readonly Dictionary<string,Command> Commands = new()
     {
-        ["preview_event_backfill"] = new("Preview existing recordings for an enabled handler. Period day, week (default), month, quarter, all or ISO timestamp. No data sent. Review counts and destination with user.", ["handler_id"], ["period", "repeat_sent", "exclude_meeting_ids", "offset", "limit"], false),
+        ["describe_settings"] = new("List supported setting keys, value kinds, choices and restart requirements.", [], [], false),
+        ["validate_settings"] = new("Validate a setting without writing. Pass a string, comma-separated list or true/false as text.", ["key", "value"], [], false),
+        ["update_settings"] = new("Apply one validated setting after user confirmation. Never changes MCP access or secret paths.", ["key", "value", "confirm"], ["settings_revision"]),
+        ["set_provider_secret"] = new("Set or rotate a write-only provider key. Provider: openai, anthropic, assemblyai, elevenlabs.", ["provider", "secret", "confirm"], []),
+        ["list_models"] = new("List available model files and their installed state.", [], [], false),
+        ["preview_deletion"] = new("Review an idle meeting before moving it to trash. A before-delete hook may send data.", ["meeting_id", "revision"], [], false),
+        ["delete_meetings"] = new("Move the previewed meeting to trash after the undo window. Requires explicit approval.", ["preview_id", "confirm"], []),
+        ["undo_deletion"] = new("Cancel a scheduled deletion within the undo window.", ["deletion_id"], []),
+        ["preview_processing"] = new("Preview finish, summary, retranscribe or fragment (start_ms, end_ms) before processing. Optional one-time engine for retranscribe. Review possible cloud uploads.", ["meeting_id", "revision", "operation"], ["start_ms", "end_ms", "engine"], false),
+        ["read_live_transcript"] = new("Read a page of provisional speech for the active meeting. Re-read provisional rows because they may change.", ["meeting_id"], ["offset", "limit"], false),
+        ["preview_import"] = new("Ask the local user to select media files. Only selected names are disclosed. Processing may use cloud providers.", [], []),
+        ["start_import"] = new("Import the locally selected files only after explicit user approval.", ["preview_id", "confirm"], []),
+        ["get_import"] = new("Read the last import result for this session.", ["job_id"], [], false),
+        ["cancel_import"] = new("Cancel the active import started via MCP.", ["job_id", "confirm"], []),
+        ["get_app_info"] = new("Get version and project, support and license links.", [], [], false),
+        ["check_for_updates"] = new("Open the native update check with user approval.", ["confirm"], []),
+        ["request_local_action"] = new("Request setup, microphone, mcp, storage or recording_folder in the local UI. Permissions remain local.", ["operation", "confirm"], []),
+        ["control_playback"] = new("Control the selected meeting: play, seek, pause, stop, speed or volume. Use start_ms for seek, value string for speed or volume 0 to 1.", ["meeting_id", "operation"], ["start_ms", "value"]),
+        ["download_model"] = new("Start downloading a model from list_models after confirmation.", ["model_id", "confirm"], []),
+        ["cancel_model_download"] = new("Cancel a model download.", ["model_id", "confirm"], []),
+        ["delete_model"] = new("Request deletion of an unused model. May require local approval and change transcription preferences.", ["model_id", "confirm"], []),
+        ["assign_speaker"] = new("Set a speaker name or participant_id on the current version. Omit both to unlink.", ["meeting_id", "revision", "version_id", "speaker_id", "confirm"], ["name", "participant_id"]),
+        ["check_provider"] = new("Check a supplied key at the official API for openai, anthropic, assemblyai or elevenlabs. Sends the key over HTTPS without saving it.", ["provider", "secret", "confirm"], []),
+        ["open_app_view"] = new("Open a local page: allMeetings, processing, attention, general, recording, eventActions, transcription, summary, storage, mcp or about.", ["view"], ["meeting_id"]),
+        ["start_recording"] = new("Start manual recording after explicit consent.", ["confirm"], ["title"]),
+        ["change_recording"] = new("Pause, resume, rename or stop the active meeting by ID.", ["meeting_id", "operation", "confirm"], ["title"]),
+        ["rename_meeting"] = new("Rename an idle meeting using the revision from get_meeting.", ["meeting_id", "revision", "title", "confirm"], []),
+        ["set_summary_instruction"] = new("Set meeting summary instructions using the current revision.", ["meeting_id", "revision", "instruction", "confirm"], []),
+        ["start_processing"] = new("Use preview_processing first. Run the exact previewed operation. Requires consent for possible cloud upload.", ["preview_id", "operation", "confirm"], []),
+        ["get_capabilities"] = new("List available tools, platform and current handler write access.", [], [], false),
+        ["get_app_status"] = new("Inspect setup, microphone permission, recording and processing activity. Does not request permission.", [], [], false),
+        ["get_recording_status"] = new("Inspect setup, microphone permission, recording and processing activity. Does not request permission.", [], [], false),
+        ["list_jobs"] = new("List current processing stages, ordered by meeting and stage. IDs identify a stage, not a historical execution.", [], ["offset", "limit"], false),
+        ["get_job"] = new("Read a current meeting stage by job_id. A disappeared stage returns content_changed.", ["job_id"], [], false),
+        ["preview_event_backfill"] = new("title_contains filters displayed rows only, never the send selection. Preview existing recordings for an enabled handler. Period day, week (default), month, quarter, all or ISO timestamp. No data sent. Review counts and destination with user.", ["handler_id"], ["period", "repeat_sent", "title_contains", "exclude_meeting_ids", "offset", "limit"], false),
         ["start_event_backfill"] = new("Only after explicit user approval of preview, pass its single-use preview_id and confirm=true within five minutes.", ["preview_id", "confirm"], [], true),
         ["list_event_backfills"] = new("List archive runs and counts by state.", [], ["handler_id"], false),
         ["get_event_backfill"] = new("List deliveries in an archive run.", ["run_id"], ["limit", "offset"], false),
@@ -26,6 +61,7 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
             ["kind","name","events"], Fields[2..]),
         ["update_event_action"] = new("Patch a handler. Omit secret to keep it on unchanged destination and auth. Supply secret to rotate.", ["handler_id"], Fields),
         ["delete_event_action"] = new("Delete a handler and its credential.", ["handler_id"], []),
+        ["test_webhook_draft"] = new("POST synthetic data to an unsaved webhook. Uses only supplied credentials, never stores them. Returns status only.", ["url"], ["auth","field","secret","sections","events"]),
         ["test_webhook"] = new("POST synthetic data to a saved webhook. Returns status only.", ["handler_id"], []),
         ["list_webhook_deliveries"] = new("List delivery history, newest first.", [], ["handler_id","state","limit","offset"], false),
         ["change_webhook_delivery"] = new("Use operation cancel, send_now, retry or replay.", ["delivery_id","operation"], [])
@@ -96,16 +132,31 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
         return item;
     }
 
-    internal async Task<JsonObject> Call(string name, JsonObject values, CancellationToken token)
+    internal async Task<JsonObject> Call(string name, JsonObject values, CancellationToken token, McpLibrary.Runtime? runtime = null)
     {
         var command = Commands[name];
         var config = McpController.ReadConfiguration(store);
         var settings = config.Settings;
+        if (McpWorkspace.Scopes.TryGetValue(name, out var scope))
+        {
+            if (runtime == null || Workspace == null || !Workspace.Grants.ContainsKey(scope)) throw new McpFailure("permission_denied");
+            new McpArguments(values).Keys(command.Required.Concat(command.Optional));
+            if (!command.Required.All(values.ContainsKey) || (command.Required.Contains("confirm") &&
+                !(values["confirm"] is JsonValue consent && consent.TryGetValue<bool>(out var yes) && yes))) throw Invalid();
+            return await Workspace.Call(name, values, runtime, token).ConfigureAwait(false);
+        }
         if (command.Writes && !settings.Mcp.AllowEventChanges) throw new McpFailure("permission_denied");
         token.ThrowIfCancellationRequested();
         var args = new McpArguments(values);
         args.Keys(command.Required.Concat(command.Optional));
         if (!command.Required.All(values.ContainsKey)) throw Invalid();
+        if (McpStatus.Supports(name))
+        {
+            var status = McpStatus.Call(name, args, runtime ?? throw new McpFailure("data_unreadable"), settings.Mcp.AllowEventChanges,
+                File.Exists(Path.Combine(Path.GetDirectoryName(store.ConfigPath)!, "setup.json")), Workspace?.Grants.Keys.Order().ToArray() ?? []);
+            if (name is "get_app_status" or "get_recording_status") Workspace?.Diagnostics(status);
+            return status;
+        }
         Guid Id(string key) => Guid.TryParse(args.String(key), out var id) ? id : throw Invalid();
         Guid? handler = values.ContainsKey("handler_id") ? Id("handler_id") : null;
         if (name.Contains("event_backfill", StringComparison.Ordinal))
@@ -134,6 +185,21 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
                 return new() { ["items"] = new JsonArray(settings.EventActions.Select(Project).ToArray()),
                     ["timeout_seconds"] = settings.EventActionTimeoutSeconds is >= 1 and <= 600 ? settings.EventActionTimeoutSeconds : 5,
                     ["retention_days"] = queue.Retention, ["allow_event_changes"] = settings.Mcp.AllowEventChanges };
+            case "test_webhook_draft":
+            {
+                var fields = values.DeepClone().AsObject();
+                fields["kind"] = "webhook";
+                fields["name"] = "Preview";
+                if (!fields.ContainsKey("events")) fields["events"] = new JsonArray("meeting.created");
+                var draft = Patch(fields, null, _ => Guid.NewGuid());
+                var destination = draft.Webhook! with { Credential = null };
+                var payload = WebhookClient.Snapshot(destination, draft.Events[0], Guid.NewGuid(), Guid.NewGuid(),
+                    DateTimeOffset.UtcNow, "", "", test: true);
+                token.ThrowIfCancellationRequested();
+                if (!McpController.ReadConfiguration(store).Settings.Mcp.AllowEventChanges) throw new McpFailure("permission_denied");
+                var resultCode = await WebhookClient.Post(destination, payload, args.String("secret")).ConfigureAwait(false);
+                return new() { ["status"] = resultCode.Code };
+            }
             case "test_webhook":
                 var target = settings.EventActions.SingleOrDefault(a => a.Id == handler);
                 if (target?.Webhook is not { } hook || target.Events.Count == 0) throw Invalid();

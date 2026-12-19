@@ -14,12 +14,68 @@ enum MCPActions {
         let description: String
         let required: [String]
         let optional: [String]
-        var writes: Bool { !name.hasPrefix("list_") && name != "preview_event_backfill" && name != "get_event_backfill" }
+        var writes: Bool { !MCPStatus.names.contains(name) && !["describe_settings", "validate_settings", "preview_deletion", "preview_processing", "read_live_transcript", "get_import", "get_app_info", "get_ktalk_status", "get_cleanup_report", "preview_merge", "preview_cleanup", "search_calendar_events", "suggest_user_emails"].contains(name) && !name.hasPrefix("list_") && name != "preview_event_backfill" && name != "get_event_backfill" }
         var keys: Set<String> { Set(required + optional) }
     }
     static let fields = ["name", "events", "enabled", "script", "url", "auth", "field", "secret", "sections", "backfill_rate"]
     static let commands = [
-        Command(name: "preview_event_backfill", description: "Preview existing recordings for an enabled handler. Period day, week (default), month, quarter, all or ISO timestamp. No data sent. Review counts and destination with user.", required: ["handler_id"], optional: ["period", "repeat_sent", "exclude_meeting_ids", "offset", "limit"]),
+        Command(name: "check_provider", description: "Check a supplied key at the official API for openai, anthropic, assemblyai or elevenlabs. Sends the key over HTTPS without saving it.", required: ["provider", "secret", "confirm"], optional: []),
+
+        Command(name: "list_calendars", description: "List calendars after local permission is granted.", required: [], optional: []),
+        Command(name: "search_calendar_events", description: "Find calendar events on an ISO date with time zone. Use returned selection_id to link a meeting.", required: ["date"], optional: ["query"]),
+        Command(name: "suggest_user_emails", description: "Get my addresses from authorized calendars.", required: [], optional: []),
+        Command(name: "set_meeting_event", description: "Link an idle meeting to selection_id from the latest search, or unlink with operation unlink.", required: ["operation", "meeting_id", "revision", "confirm"], optional: ["selection_id"]),
+        Command(name: "get_ktalk_status", description: "Check KTalk integration without exposing diagnostic ports or tokens.", required: [], optional: []),
+        Command(name: "request_ktalk_setup", description: "Open KTalk direct audio setup with local confirmation.", required: ["confirm"], optional: []),
+        Command(name: "preview_merge", description: "Inspect two or more idle recordings. Originals are preserved.", required: ["meeting_ids"], optional: []),
+        Command(name: "merge_recordings", description: "Merge only the reviewed recordings after user confirmation.", required: ["preview_id", "confirm"], optional: []),
+        Command(name: "preview_cleanup", description: "Review eligible meetings for the currently configured cleanup policy.", required: [], optional: []),
+        Command(name: "apply_cleanup", description: "Run the reviewed cleanup selection after explicit permission.", required: ["preview_id", "confirm"], optional: []),
+        Command(name: "get_cleanup_report", description: "Check cleanup and report availability. Full paths remain in the local UI.", required: [], optional: []),
+        Command(name: "list_processing_operations", description: "List cancellable runtime operations with execution IDs.", required: [], optional: []),
+        Command(name: "cancel_job", description: "Cancel an execution by operation_id from list_processing_operations.", required: ["operation_id", "confirm"], optional: []),
+
+        Command(name: "download_model", description: "Start downloading a model from list_models after confirmation.", required: ["model_id", "confirm"], optional: []),
+        Command(name: "cancel_model_download", description: "Cancel a model download.", required: ["model_id", "confirm"], optional: []),
+        Command(name: "delete_model", description: "Request deletion of an unused model. May require local approval and change transcription preferences.", required: ["model_id", "confirm"], optional: []),
+        Command(name: "assign_speaker", description: "Set a speaker name or participant_id on the current version. Omit both to unlink.", required: ["meeting_id", "revision", "version_id", "speaker_id", "confirm"], optional: ["name", "participant_id"]),
+
+        Command(name: "get_app_info", description: "Get version and project, support and license links.", required: [], optional: []),
+        Command(name: "check_for_updates", description: "Open the native update check with user approval.", required: ["confirm"], optional: []),
+        Command(name: "request_local_action", description: "Request setup, microphone, mcp, storage or recording_folder in the local UI. Permissions remain local.", required: ["operation", "confirm"], optional: []),
+        Command(name: "control_playback", description: "Control the selected meeting: play, seek, pause, stop, speed or volume. Use start_ms for seek, value string for speed or volume 0 to 1.", required: ["meeting_id", "operation"], optional: ["start_ms", "value"]),
+
+        Command(name: "read_live_transcript", description: "Read a page of provisional speech for the active meeting. Re-read provisional rows because they may change.", required: ["meeting_id"], optional: ["offset", "limit"]),
+        Command(name: "preview_import", description: "Ask the local user to select media files. Only selected names are disclosed. Processing may use cloud providers.", required: [], optional: []),
+        Command(name: "start_import", description: "Import the locally selected files only after explicit user approval.", required: ["preview_id", "confirm"], optional: []),
+        Command(name: "get_import", description: "Read the last import result for this session.", required: ["job_id"], optional: []),
+        Command(name: "cancel_import", description: "Cancel the active import started via MCP.", required: ["job_id", "confirm"], optional: []),
+
+        Command(name: "describe_settings", description: "List supported setting keys, value kinds, choices and restart requirements.", required: [], optional: []),
+        Command(name: "validate_settings", description: "Validate a setting without writing. Pass a string, comma-separated list or true/false as text.", required: ["key", "value"], optional: []),
+        Command(name: "update_settings", description: "Apply one validated setting after user confirmation. Never changes MCP access or secret paths.", required: ["key", "value", "confirm"], optional: ["settings_revision"]),
+        Command(name: "set_provider_secret", description: "Set or rotate a write-only provider key. Provider: openai, anthropic, assemblyai, elevenlabs.", required: ["provider", "secret", "confirm"], optional: []),
+        Command(name: "list_models", description: "List available model files and their installed state.", required: [], optional: []),
+        Command(name: "preview_deletion", description: "Review an idle meeting before moving it to trash. A before-delete hook may send data.", required: ["meeting_id", "revision"], optional: []),
+        Command(name: "delete_meetings", description: "Move the previewed meeting to trash after the undo window. Requires explicit approval.", required: ["preview_id", "confirm"], optional: []),
+        Command(name: "undo_deletion", description: "Cancel a scheduled deletion within the undo window.", required: ["deletion_id"], optional: []),
+        Command(name: "preview_processing", description: "Preview finish, summary, retranscribe or fragment (start_ms, end_ms) before processing. Optional one-time engine for retranscribe. Review possible cloud uploads.", required: ["meeting_id", "revision", "operation"], optional: ["start_ms", "end_ms", "engine"]),
+
+        Command(name: "open_app_view", description: "Open a local page: allMeetings, processing, attention, general, recording, eventActions, transcription, summary, storage, mcp or about.", required: ["view"], optional: ["meeting_id"]),
+        Command(name: "start_calendar_recording", description: "Start a manual recording for the selected event. Also requires calendar access.", required: ["selection_id", "confirm"], optional: ["title"]),
+        Command(name: "start_recording", description: "Start manual recording after explicit consent.", required: ["confirm"], optional: ["title"]),
+        Command(name: "change_recording", description: "Pause, resume, rename or stop the active meeting by ID.", required: ["meeting_id", "operation", "confirm"], optional: ["title"]),
+        Command(name: "rename_meeting", description: "Rename an idle meeting using the revision from get_meeting.", required: ["meeting_id", "revision", "title", "confirm"], optional: []),
+        Command(name: "set_summary_instruction", description: "Set meeting summary instructions using the current revision.", required: ["meeting_id", "revision", "instruction", "confirm"], optional: []),
+        Command(name: "start_processing", description: "Use preview_processing first. Run the exact previewed operation. Requires consent for possible cloud upload.", required: ["preview_id", "operation", "confirm"], optional: []),
+
+        Command(name: "get_capabilities", description: "List available tools, platform and current handler write access.", required: [], optional: []),
+        Command(name: "get_app_status", description: "Inspect setup, microphone permission, recording and processing activity. Does not request permission.", required: [], optional: []),
+        Command(name: "get_recording_status", description: "Inspect setup, microphone permission, recording and processing activity. Does not request permission.", required: [], optional: []),
+        Command(name: "list_jobs", description: "List current processing stages, ordered by meeting and stage. IDs identify a stage, not a historical execution.", required: [], optional: ["offset", "limit"]),
+        Command(name: "get_job", description: "Read a current meeting stage by job_id. A disappeared stage returns content_changed.", required: ["job_id"], optional: []),
+
+        Command(name: "preview_event_backfill", description: "title_contains filters displayed rows only, never the send selection. Preview existing recordings for an enabled handler. Period day, week (default), month, quarter, all or ISO timestamp. No data sent. Review counts and destination with user.", required: ["handler_id"], optional: ["period", "repeat_sent", "title_contains", "exclude_meeting_ids", "offset", "limit"]),
         Command(name: "start_event_backfill", description: "Only after explicit user approval of preview, pass its single-use preview_id and confirm=true within five minutes.", required: ["preview_id", "confirm"], optional: []),
         Command(name: "list_event_backfills", description: "List archive runs and counts by state.", required: [], optional: ["handler_id"]),
         Command(name: "get_event_backfill", description: "List deliveries in an archive run.", required: ["run_id"], optional: ["limit", "offset"]),
@@ -29,6 +85,7 @@ enum MCPActions {
         Command(name: "create_event_action", description: "Create script (absolute script path) or webhook (url, auth none/header/basic, field header or username, write-only secret, sections). Disabled by default.", required: ["kind", "name", "events"], optional: ["enabled"] + fields.dropFirst(3)),
         Command(name: "update_event_action", description: "Patch a handler. Omit secret to keep it on unchanged destination and auth. Supply secret to rotate.", required: ["handler_id"], optional: fields),
         Command(name: "delete_event_action", description: "Delete a handler and its credential.", required: ["handler_id"], optional: []),
+        Command(name: "test_webhook_draft", description: "POST synthetic data to an unsaved webhook. Uses only supplied credentials, never stores them. Returns status only.", required: ["url"], optional: ["auth", "field", "secret", "sections", "events"]),
         Command(name: "test_webhook", description: "POST synthetic data to a saved webhook. Returns status only.", required: ["handler_id"], optional: []),
         Command(name: "list_webhook_deliveries", description: "List delivery history, newest first.", required: [], optional: ["handler_id", "state", "limit", "offset"]),
         Command(name: "change_webhook_delivery", description: "Use operation cancel, send_now, retry or replay.", required: ["delivery_id", "operation"], optional: [])
@@ -108,17 +165,49 @@ enum MCPActions {
         return action
     }
 
-    @MainActor static func call(_ command: Command, _ args: MCPArguments, archive: MCPArchive? = nil, runtime: MCPLibrary.Runtime? = nil) async throws -> MCPJSON {
+    @MainActor static func call(_ command: Command, _ args: MCPArguments, archive: MCPArchive? = nil, runtime: MCPLibrary.Runtime? = nil, workspace: MCPWorkspace? = nil) async throws -> MCPJSON {
         let invalid = MCPFailure(.invalidParams)
+        if let scope = MCPWorkspace.scopes[command.name] {
+            guard let runtime, let workspace, workspace.grants.contains(scope), let perform = workspace.perform else {
+                throw MCPFailure(.permissionDenied)
+            }
+            try args.validateKeys(command.keys)
+            guard command.required.allSatisfy({ args.values[$0] != nil }),
+                  !command.required.contains("confirm") || args.values["confirm"] == .bool(true) else { throw invalid }
+            try runtime.check()
+            return try await perform(command.name, args, runtime)
+        }
         guard !command.writes || permitted else { throw MCPFailure(.permissionDenied) }
         try Task.checkCancellation()
         try args.validateKeys(command.keys)
         guard command.required.allSatisfy({ args.values[$0] != nil }) else { throw invalid }
+        if MCPStatus.names.contains(command.name) {
+            guard let runtime else { throw MCPFailure(.dataUnreadable) }
+            let result = try MCPStatus.call(command.name, args, runtime, grants: workspace?.grants ?? [])
+            if ["get_app_status", "get_recording_status"].contains(command.name), let diagnostics = workspace?.diagnostics {
+                return .object((result.object ?? [:]).merging(diagnostics()) { first, _ in first })
+            }
+            return result
+        }
         func id(_ key: String) throws -> UUID {
             guard let text = try args.string(key), let value = UUID(uuidString: text) else { throw invalid }
             return value
         }
         let handler = try args.values["handler_id"] == nil ? nil : id("handler_id")
+        if command.name == "test_webhook_draft" {
+            var values = args.values
+            values["kind"] = .string("webhook")
+            values["name"] = .string("Preview")
+            values["events"] = values["events"] ?? .array([.string("meeting.created")])
+            let draft = try patch(MCPArguments(values: values), previous: nil, store: { _ in UUID() })
+            guard var hook = draft.webhook, let event = draft.events.first else { throw invalid }
+            hook.credential = nil
+            let dir = FileManager.default.temporaryDirectory
+            let body = try hook.snapshot(event, UUID(), UUID(), Date(), dir, dir, test: true)
+            guard permitted else { throw MCPFailure(.permissionDenied) }
+            let (code, _) = try await hook.post(body, secret: args.string("secret"))
+            return .object(["status": .int(code)])
+        }
         if command.name == "update_event_settings" {
             guard args.values.count == 1 else { throw invalid }
             if let seconds = try args.integer("timeout_seconds", range: 1...600) {

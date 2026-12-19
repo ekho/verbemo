@@ -45,6 +45,11 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
                   "Пока Толк работает, другие процессы на этом Mac смогут обращаться к его сессии через локальный порт 9333.")
     }
 
+    func requestKTalkSetup() throws {
+        guard ktalkAction.isEnabled, !ktalkAction.isHidden else { throw MCPFailure(.artifactNotReady) }
+        launchKTalk()
+    }
+
     @objc private func launchKTalk() {
         let restart = connection == .portClosed
         var detail = diagnosticNotice
@@ -490,9 +495,18 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
         return selected ? localised("Choose another model or turn this feature off before deleting it.", "Перед удалением выберите другую модель или выключите эту функцию.") : nil
     }
 
+    func requestModelDeletion(_ model: ModelStorage.Model) throws {
+        guard panel.attachedSheet == nil, modelStorage.isReady(model), modelDeletionReason(model) == nil,
+              deletionTask == nil else { throw MCPFailure(.artifactNotReady) }
+        confirmModelDeletion(model)
+    }
+
     @objc private func deleteModelClicked(_ sender: NSButton) {
         guard shownModels.indices.contains(sender.tag), panel.attachedSheet == nil else { return }
-        let model = shownModels[sender.tag]
+        confirmModelDeletion(shownModels[sender.tag])
+    }
+
+    private func confirmModelDeletion(_ model: ModelStorage.Model) {
         operationNotice = ""
         if let reason = modelDeletionReason(model) {
             operationNotice = reason

@@ -33,6 +33,8 @@ internal sealed class MeetingPlayer : Border, IDisposable
     private int sourceGeneration;
     private long? clockEndMs;
     private RecordingRange playbackRange = RecordingRange.Full;
+    private readonly ComboBox speed;
+    private readonly Slider volume;
     private double playbackSpeed = 1;
     private double playbackVolume = .5;
     private (double Seconds, bool Start)? pendingSeek;
@@ -62,7 +64,7 @@ internal sealed class MeetingPlayer : Border, IDisposable
         body.Children.Add(trim);
         time.Margin = new Thickness(10, 0, 6, 0);
         body.Children.Add(time);
-        var speed = new ComboBox { Width = 80, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        speed = new ComboBox { Width = 80, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         foreach (var rate in new[] { 0.75, 1, 1.25, 1.5, 2 }) speed.Items.Add(new ComboBoxItem { Content = rate.ToString("0.##") + "×", Tag = rate });
         speed.SelectedIndex = 1;
         System.Windows.Automation.AutomationProperties.SetName(speed, T("Playback speed", "Скорость воспроизведения"));
@@ -73,7 +75,7 @@ internal sealed class MeetingPlayer : Border, IDisposable
             if (clock?.CurrentTime.HasValue == true) clock.Controller!.SpeedRatio = rate;
         };
 
-        var volume = new Slider { Minimum = 0, Maximum = 1, Value = .5, Width = 56, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        volume = new Slider { Minimum = 0, Maximum = 1, Value = .5, Width = 56, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         System.Windows.Automation.AutomationProperties.SetName(volume, T("Playback volume", "Громкость воспроизведения"));
         volume.ValueChanged += (_, _) => { playbackVolume = volume.Value; foreach (var player in players) player.Volume = playbackVolume; };
         body.Children.Add(volume);
@@ -299,6 +301,30 @@ internal sealed class MeetingPlayer : Border, IDisposable
         clock.Controller!.Stop();
         clock = MakeClock(timeline);
         for (int i = 0; i < players.Count; i++) players[i].Clock = (MediaClock)clock.Children[i];
+    }
+
+    internal void Control(string root, string id, Verbemo.Core.MCP.McpArguments args)
+    {
+        var invalid = new Verbemo.Core.MCP.McpFailure("invalid_params");
+        if (directory == null || clock == null || Verbemo.Core.MCP.McpContract.MeetingId(root, System.IO.Path.GetFileName(directory)) != id)
+            throw new Verbemo.Core.MCP.McpFailure("artifact_not_ready");
+        switch (args.String("operation"))
+        {
+            case "play": if (!playing) Toggle(); break;
+            case "pause": Pause(); break;
+            case "stop": Seek(StartSeconds, false); break;
+            case "seek": Seek((args.Integer("start_ms", null, 0, int.MaxValue) ?? throw invalid) / 1000d, playing); break;
+            case "speed":
+                if (!double.TryParse(args.String("value"), System.Globalization.CultureInfo.InvariantCulture, out var rate)) throw invalid;
+                speed.SelectedItem = speed.Items.Cast<ComboBoxItem>().FirstOrDefault(i => (double)i.Tag == rate) ?? throw invalid;
+                break;
+            case "volume":
+                if (!double.TryParse(args.String("value"), System.Globalization.CultureInfo.InvariantCulture, out var level)
+                    || !double.IsFinite(level) || level is < 0 or > 1) throw invalid;
+                volume.Value = level;
+                break;
+            default: throw invalid;
+        }
     }
 
     public void Seek(double seconds, bool start = true)

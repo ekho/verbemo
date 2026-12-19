@@ -1,7 +1,7 @@
 import Foundation
 
 enum MCPQueries {
-    static let listKeys: Set<String> = ["started_from", "started_before", "title_contains", "participants", "participant_scope", "participant_match", "has_transcript", "has_summary", "has_audio", "participant_assignment", "processing_stage", "processing_state", "sort", "limit", "cursor"]
+    static let listKeys: Set<String> = ["started_from", "started_before", "title_contains", "participants", "participant_scope", "participant_match", "has_transcript", "has_summary", "has_audio", "participant_assignment", "view", "processing_stage", "processing_state", "sort", "limit", "cursor"]
     /// Synchronous filesystem work: transport must run this off the UI/event-loop thread.
     static func call(_ tool: String, arguments: [String: MCPJSON], runtime: MCPLibrary.Runtime, settings: MCPSettings? = nil) throws -> MCPJSON {
         try runtime.check()
@@ -226,7 +226,7 @@ enum MCPQueries {
     }
     private struct Filter {
         let from: Date?, before: Date?, title: String?, participants: [String], participantScope: String, participantMatch: String
-        let transcript: Bool?, summary: Bool?, audio: Bool?, assignment: String?, stage: String?, state: String?, sort: String
+        let transcript: Bool?, summary: Bool?, audio: Bool?, assignment: String?, view: String?, stage: String?, state: String?, sort: String
         init(_ args: MCPArguments) throws {
             func date(_ key: String) throws -> Date? {
                 guard let value = try args.string(key) else { return nil }
@@ -247,6 +247,7 @@ enum MCPQueries {
             participantMatch = try args.choice("participant_match", ["any", "all"], default: "any")!
             transcript = try bool("has_transcript"); summary = try bool("has_summary"); audio = try bool("has_audio")
             assignment = try args.choice("participant_assignment", ["complete", "incomplete", "unknown"])
+            view = try args.choice("view", ["all", "attention", "processing"])
             stage = try args.choice("processing_stage", MCPContract.stages)
             state = try args.choice("processing_state", MCPContract.states)
             guard (stage == nil) == (state == nil) else { throw MCPFailure(.invalidParams) }
@@ -260,6 +261,12 @@ enum MCPQueries {
             if let title, !(meeting.card["title"]?.string ?? "").localizedCaseInsensitiveContains(title) { return false }
             for (filter, actual) in [(transcript, meeting.card["has_transcript"] ?? .null), (summary, meeting.card["has_summary"] ?? .null), (audio, meeting.card["has_audio"] ?? .null)] {
                 if let filter, actual != .bool(filter) { return false }
+            }
+            if let view, view != "all" {
+                let states = MCPContract.stages.compactMap { meeting.card["processing"]?[$0]?.string }
+                if view == "attention", !states.contains(where: { ["failed", "deferred"].contains($0) }) { return false }
+                if view == "processing", !states.contains(where: { ["pending", "running"].contains($0) }),
+                   meeting.card["recording_state"]?.string == nil { return false }
             }
             if let assignment, meeting.card["participant_assignment"]?.string != assignment { return false }
             if let stage, let state, meeting.card["processing"]?[stage]?.string != state { return false }

@@ -255,7 +255,7 @@ internal sealed class McpServer(int port, string token, Func<bool> current,
     }
     private static IList<Tool> Tools()
     {
-        string[] list=["started_from","started_before","title_contains","participants","participant_scope","participant_match","has_transcript","has_summary","has_audio","participant_assignment","processing_stage","processing_state","sort","limit","cursor"];
+        string[] list=["started_from","started_before","title_contains","participants","participant_scope","participant_match","has_transcript","has_summary","has_audio","participant_assignment","view", "processing_stage","processing_state","sort","limit","cursor"];
         return McpContract.Tools.Select(name=>
         {
             string[] keys=name switch { "list_meetings"=>list,"search_meetings"=>[..list,"query","scope"],"get_settings"=>["keys"],"list_transcript_versions"=>["meeting_id","limit","cursor"],"get_meeting_transcript"=>["meeting_id","version_id","start_ms","end_ms","limit","cursor"],"get_meeting_summary"=>["meeting_id","version_id","cursor"],_=>["meeting_id"] };

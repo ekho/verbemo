@@ -406,7 +406,7 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
     private var displayedOperations: [ProcessingOperations.Snapshot] = []
     private var selectedWork: String? { selected.flatMap { workByMeeting[$0.dir] } }
 
-    private func isBusy(_ dir: URL) -> Bool {
+    func isBusy(_ dir: URL) -> Bool {
         workByMeeting[dir] != nil || SessionClaim.isHeld(dir)
             || operations.snapshot().contains { $0.session == dir.standardizedFileURL.resolvingSymlinksInPath() }
     }
@@ -1227,6 +1227,12 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
     }
 
     /// A status-menu link must select its meeting even with a search/filter active.
+    func controlMCPPlayback(_ id: String, _ args: MCPArguments) throws {
+        guard let dir = selected?.dir, MCPContract.meetingID(root: root, relative: dir.lastPathComponent) == id,
+              activeRecording?.dir != dir else { throw MCPFailure(.contentChanged) }
+        try audioPlayer.controlMCP(args)
+    }
+
     func reveal(_ dir: URL) async -> Bool {
         applyFilter(.allMeetings, clearSearch: true)
         reload()
@@ -2189,6 +2195,22 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
         deletionNotice.isHidden = deletion.pendingCount == 0 && deletionCompleted == 0 && deletionFailures.isEmpty
         (deletionNotice.arrangedSubviews.last as? NSButton)?.isEnabled = deletion.pendingCount > 0
         onActivityChange?()
+    }
+
+    func scheduleMCPDeletion(_ dir: URL) throws -> UUID {
+        guard let item = SessionInventory.item(for: dir), !deletion.isPending(dir) else { throw MCPFailure(.contentChanged) }
+        let previous = Set(undoDeletionIDs)
+        deleteConfirmed([item])
+        guard let id = undoDeletionIDs.last, !previous.contains(id) else { throw MCPFailure(.contentChanged) }
+        return id
+    }
+
+    func undoMCPDeletion(_ id: UUID) -> Bool {
+        guard undoDeletionIDs.contains(id), deletion.undo(id) else { return false }
+        undoDeletionIDs.removeAll { $0 == id }
+        updateDeletionNotice()
+        reload()
+        return true
     }
 
     @objc private func undoDeletion() {

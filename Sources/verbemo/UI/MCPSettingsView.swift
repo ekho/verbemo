@@ -17,6 +17,7 @@ import AppKit
     var onError: ((String) -> Void)?
     var pasteboard = NSPasteboard.general
     private let executable: String
+    private var sessionSwitches: [String: NSSwitch] = [:]
     private let allowChanges = NSSwitch()
     private let toggle = NSSwitch()
     private let port = NSTextField()
@@ -94,10 +95,33 @@ import AppKit
         allowChanges.setAccessibilityLabel(permissionTitle)
         allowChanges.target = self
         allowChanges.action = #selector(permissionChanged)
+        let permissions = [
+            ("settings", localised("Change application settings", "Менять настройки приложения")),
+            ("secrets", localised("Replace provider credentials", "Заменять ключи провайдеров")),
+            ("models", localised("Download and delete local models", "Скачивать и удалять локальные модели")),
+            ("deletion", localised("Move meetings to trash", "Перемещать встречи в корзину")),
+            ("live", localised("Read live speech", "Читать живую расшифровку")),
+            ("imports", localised("Import locally selected recordings", "Импортировать выбранные на компьютере записи")),
+            ("calendar", localised("Read calendars and link meetings", "Читать календари и связывать встречи")),
+            ("navigation", localised("Open app pages", "Открывать разделы приложения")),
+            ("recording", localised("Control recording", "Управлять записью")),
+            ("meetings", localised("Edit meetings", "Редактировать встречи")),
+            ("processing", localised("Process meetings, including cloud uploads", "Обрабатывать встречи, включая передачу в облако")),
+        ].map { key, title -> NSView in
+            let control = NSSwitch()
+            control.identifier = .init(key)
+            control.setAccessibilityLabel(title)
+            control.target = self
+            control.action = #selector(sessionPermission(_:))
+            sessionSwitches[key] = control
+            return SetupLayout.row(title: label(title), trailing: [control])
+        }
         section("access", title: localised("Access", "Доступ"), expanded: false, views: [
             SetupLayout.row(title: label(permissionTitle), trailing: [allowChanges]),
             label(localised("All connected clients can run arbitrary local scripts with your permissions and send meeting data to external servers.",
                             "Все подключённые клиенты смогут запускать любые локальные скрипты с вашими правами и отправлять данные встреч на внешние серверы.")),
+            label(localised("All clients until restart, disabling MCP or rotating its token", "Для всех клиентов до перезапуска, отключения MCP или смены токена")),
+        ] + permissions + [
             label(localised("Token for direct HTTP access", "Токен для прямого HTTP-доступа")), token, copy,
             label(localised("Copying inserts the full token", "При копировании будет подставлен полный токен")), rotate,
             label(localised("The native bridge reads the protected token itself. Standard client setup does not need a token.", "Нативный мост сам читает защищённый токен. Для обычной настройки клиента токен не нужен."))])
@@ -145,6 +169,9 @@ import AppKit
             configurationReadable = true; lastEnabled = config.enabled
             if !portIsDirty { port.stringValue = String(config.port) }
         } else { configurationReadable = false }
+        for (key, control) in sessionSwitches {
+            control.state = controller?.workspace.grants.contains(key) == true ? .on : .off
+        }
         allowChanges.state = MCPActions.permitted ? .on : .off
         toggle.state = lastEnabled ? .on : .off
         if lastEnabled, body.superview == nil {
@@ -212,6 +239,11 @@ import AppKit
             report(localised("Could not save permission", "Не удалось сохранить разрешение"), source: .permission)
         } else { clearError(from: .permission) }
         allowChanges.state = MCPActions.permitted ? .on : .off
+    }
+    @objc private func sessionPermission(_ sender: NSSwitch) {
+        guard let key = sender.identifier?.rawValue, let controller else { return }
+        if sender.state == .on { controller.workspace.grants.insert(key) }
+        else { controller.workspace.grants.remove(key) }
     }
     @objc private func enableChanged() {
         guard let controller else { report(localised("MCP controller unavailable", "Контроллер MCP недоступен"), source: .enable); refresh(); return }

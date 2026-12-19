@@ -51,7 +51,9 @@ import Foundation
                 let items = run.items.dropFirst(offset).prefix(limit).map { item in
                     MCPJSON.object(["delivery_id": .string(item.deliveryID.uuidString), "event": .string(item.key.event),
                         "meeting_id": .string(meetingID(item.key.meeting)), "attempts": .int(item.attempts),
-                        "state": .string(item.state.rawValue)])
+                        "state": .string(item.state.rawValue),
+                        "reason": .optional(item.reason.map { ["expired", "unsubscribed", "unavailable", "delivered", "authorization", "retry stopped", "Configuration", "timed out", "Launch failed"].contains($0) ? $0 : "other" }),
+                        "retry_candidate": .bool(!run.cancelled && [.failed, .unknown].contains(item.state))])
                 }
                 return .object(["items": .array(items), "total": .int(run.items.count)])
             }
@@ -129,13 +131,20 @@ import Foundation
         let next = Ticket(action: action, period: period, repeatSent: again, excluded: excluded, events: preview.events)
         let offset = try args.integer("offset") ?? 0
         let limit = try args.integer("limit", range: 1...100) ?? 20
-        let items = preview.eligible.filter { !excluded.contains(meetingID($0.id)) }.dropFirst(offset).prefix(limit).map {
+        let search = try args.string("title_contains") ?? ""
+        let visible = preview.eligible.filter {
+            !excluded.contains(meetingID($0.id)) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search))
+        }
+        let items = visible.dropFirst(offset).prefix(limit).map {
             MCPJSON.object(["meeting_id": .string(meetingID($0.id)), "title": .string($0.title)])
         }
         ticket = preview.events.isEmpty ? nil : next
         return .object(["preview_id": .optional(ticket?.id.uuidString), "handler": MCPActions.project(action),
             "period": .string(period), "repeat_sent": .bool(again), "items": .array(items),
             "meetings": .int(preview.meetingCount), "events": .int(preview.events.count),
+            "found": .int(preview.found), "unavailable": .int(preview.unavailable),
+            "missing_date": .int(preview.missingDate), "matching": .int(visible.count),
+            "recipient_label": .string(action.name + " · " + action.id.uuidString.lowercased()),
             "already_sent": .int(preview.sent), "history_unknown": .bool(preview.historyUnknown)])
     }
 }

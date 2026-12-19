@@ -16,6 +16,7 @@ internal sealed class ApplicationWindow : Window
     private readonly VerbemoRuntime runtime;
     private readonly StatusWindow status;
     private readonly RecordingsWindow recordings;
+    internal RecordingsWindow Library => recordings;
     private readonly SettingsContentView settings;
     private readonly ContentControl host = new();
     private readonly FrameworkElement library;

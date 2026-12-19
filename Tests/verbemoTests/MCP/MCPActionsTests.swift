@@ -8,6 +8,63 @@ import Testing
         return try await MCPActions.call(command, .init(values: values))
     }
 
+    @Test func sessionAccessIsIndependentAndRevocable() async throws {
+        #expect(Config.update(path: MCPActions.path, value: true))
+        let workspace = MCPWorkspace()
+        let runtime = MCPLibrary.Runtime(root: Home.current.url)
+        var calls = 0
+        workspace.perform = { _, _, _ in calls += 1; return .object(["ok": .bool(true)]) }
+        let start = try #require(MCPActions.commands.first { $0.name == "start_recording" })
+        func invoke(_ consent: Bool) async throws -> MCPJSON {
+            try await MCPActions.call(start, .init(values: ["confirm": .bool(consent)]), runtime: runtime, workspace: workspace)
+        }
+        await #expect(throws: MCPFailure(.permissionDenied)) { try await invoke(true) }
+        workspace.grants.insert("meetings")
+        await #expect(throws: MCPFailure(.permissionDenied)) { try await invoke(true) }
+        workspace.grants.insert("recording")
+        await #expect(throws: MCPFailure(.invalidParams)) { try await invoke(false) }
+        #expect(try await invoke(true)["ok"] == .bool(true))
+        workspace.grants.removeAll()
+        await #expect(throws: MCPFailure(.permissionDenied)) { try await invoke(true) }
+        #expect(calls == 1)
+    }
+
+    @Test func providerProbeRejectsExternalDestinationsAndHeaderInjectionBeforeNetwork() async {
+        for (provider, key) in [("https://example.invalid", "marker"), ("openai", "marker\nheader")] {
+            await #expect(throws: MCPFailure(.invalidParams)) {
+                try await MCPPreferences.checkProvider(.init(values: ["provider": .string(provider), "secret": .string(key)]))
+            }
+        }
+    }
+
+    @Test func settingsAllowlistRejectsEscalationAndValidationDoesNotWrite() throws {
+        let path = ["keep_audio"]
+        #expect(Config.update(path: path, value: true))
+        let args = MCPArguments(values: ["key": .string("keep_audio"), "value": .string("false")])
+        #expect(try MCPPreferences.apply("validate_settings", args)["saved"] == .bool(false))
+        #expect(Config.raw()["keep_audio"] as? Bool == true)
+        for key in ["mcp.token", "mcp.allow_event_changes", "event_actions", "summary.openai_base_url",
+                    "summary.api_key_path", "recordings_dir", "cleanup.mode"] {
+            #expect(throws: MCPFailure(.invalidParams)) {
+                try MCPPreferences.apply("update_settings", .init(values: ["key": .string(key), "value": .string("true")]))
+            }
+        }
+        #expect(try MCPPreferences.apply("update_settings", args)["saved"] == .bool(true))
+    }
+
+    @Test func stageLookupAvoidsExposingPaths() throws {
+        let runtime = MCPLibrary.Runtime(root: Home.current.url, processing: ["private-name": ["summary": "running"]])
+        let result = try MCPStatus.call("list_jobs", .init(values: [:]), runtime)
+        let item = try #require(result["items"]?.array?.first)
+        #expect(item["stage"] == .string("summary"))
+        #expect(!String(decoding: try result.encoded(), as: UTF8.self).contains("private-name"))
+        let args = MCPArguments(values: ["job_id": try #require(item["job_id"])])
+        #expect(try MCPStatus.call("get_job", args, runtime) == item)
+        #expect(throws: MCPFailure(.contentChanged)) {
+            try MCPStatus.call("get_job", args, .init(root: Home.current.url))
+        }
+    }
+
     @Test func permissionAndScriptLifecycle() async throws {
         for command in MCPActions.commands where command.writes {
             await #expect(throws: MCPFailure(.permissionDenied)) { try await call(command.name) }
@@ -69,6 +126,10 @@ import Testing
             try await call("update_event_settings", ["retention_days": .int(0)])
         }
         let request: [String: MCPJSON] = ["handler_id": id, "period": .string("all")]
+        let narrowed = try await invoke("preview_event_backfill", request.merging(["title_contains": .string("no-match-qa")]) { _, new in new })
+        #expect(narrowed["matching"] == .int(0))
+        #expect(narrowed["events"] == .int(1))
+        #expect(narrowed["found"] == .int(1))
         let preview = try await invoke("preview_event_backfill", request)
         #expect(preview["events"] == .int(1))
         #expect(try BackfillRunner.shared.runs().isEmpty)

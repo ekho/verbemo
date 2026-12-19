@@ -76,7 +76,25 @@ struct MCPCredentials: Sendable {
 struct MCPConfiguration: Sendable, Equatable {
     // Event actions are read live. Saving one must not revoke the request before its reply.
     func sameSession(as other: Self) -> Bool {
-        raw.filter { $0.key != "event_actions" && $0.key != "event_action_timeout_seconds" } == other.raw.filter { $0.key != "event_actions" && $0.key != "event_action_timeout_seconds" }
+        // The editor can change these values during a call. Keep the listener,
+        // grants, library boundary and all other configuration in the gate.
+        func boundary(_ raw: [String: MCPJSON]) -> [String: MCPJSON] {
+            var result = raw
+            for key in MCPPreferences.editable.union(["event_actions", "event_action_timeout_seconds"]) {
+                let parts = key.components(separatedBy: ".")
+                func removing(_ keys: ArraySlice<String>, from value: MCPJSON) -> MCPJSON? {
+                    guard let key = keys.first else { return nil }
+                    guard var object = value.object else { return value }
+                    if let child = object[key] { object[key] = removing(keys.dropFirst(), from: child) }
+                    return object.isEmpty ? nil : .object(object)
+                }
+                if let first = parts.first, let value = result[first] {
+                    result[first] = removing(parts.dropFirst(), from: value)
+                }
+            }
+            return result
+        }
+        return boundary(raw) == boundary(other.raw)
     }
     let raw: [String: MCPJSON]
     let enabled: Bool

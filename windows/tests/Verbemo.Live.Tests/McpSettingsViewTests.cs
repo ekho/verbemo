@@ -35,7 +35,9 @@ public sealed class McpSettingsViewTests
             setPermission: value => state = state with { AllowChanges = value });
         var access = Descendants(view.View).OfType<Expander>().Last();
         access.IsExpanded = true;
-        var permission = Assert.Single(Descendants(access).OfType<CheckBox>());
+        var switches = Descendants(access).OfType<CheckBox>().ToArray();
+        Assert.All(switches, control => Assert.False(control.IsChecked));
+        var permission = Assert.Single(switches, control => control.IsEnabled);
         Assert.False(permission.IsChecked);
         permission.IsChecked = true;
         permission.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

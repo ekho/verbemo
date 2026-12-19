@@ -28,15 +28,18 @@ internal sealed class SessionDeletionController(Func<string, IDisposable?> reser
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    public void Undo(string directory)
+    public void Undo(string directory) => TryUndo(directory);
+
+    internal bool TryUndo(string directory)
     {
         lock(gate)
         {
-            if (!pending.Remove(directory, out var entry)) return;
+            if (!pending.Remove(directory, out var entry)) return false;
             entry.Cancellation.Cancel();
             entry.Reservation.Dispose();
         }
         Changed?.Invoke(this, EventArgs.Empty);
+        return true;
     }
 
     private async Task CompleteAsync(string directory, Pending entry)
