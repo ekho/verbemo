@@ -82,7 +82,19 @@ public sealed class SessionDeletionTests
                     using var reader = new StreamReader(new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
                     messages = await reader.ReadToEndAsync();
                 }
-                if (messages.Contains("timed out")) break;
+                // StartAsync returns at the shared deadline. A timeout line can
+                // already be visible while AppendAllTextAsync still owns the file.
+                if (messages.Contains("slow (meeting.before_delete): timed out") &&
+                    messages.Contains("fails (meeting.before_delete): exit code 7") &&
+                    messages.Contains("missing (meeting.before_delete):"))
+                {
+                    try
+                    {
+                        using var closed = File.Open(log, FileMode.Open, FileAccess.Read, FileShare.None);
+                        break;
+                    }
+                    catch (IOException error) when ((error.HResult & 0xffff) == 32 && i < 99) { }
+                }
                 await Task.Delay(50);
             }
             Assert.Contains("fails (meeting.before_delete): exit code 7", messages);
