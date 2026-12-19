@@ -198,7 +198,7 @@ else:
             with self.subTest(file=name):
                 self.assertTrue((ROOT / 'windows' / name).is_file(), f'Missing packaging input: {name}')
 
-    def test_ci_checks_out_and_asserts_exact_event_head_with_full_history(self):
+    def test_ci_checks_out_and_asserts_exact_integration_commit_with_full_history(self):
         for name, job in workflow('ci.yml')['jobs'].items():
             with self.subTest(job=name):
                 if name == 'result':
@@ -206,12 +206,12 @@ else:
                 steps = job['steps']
                 checkout = next(s for s in steps if s.get('uses', '').startswith('actions/checkout@'))
                 self.assertEqual(checkout.get('with', {}).get('ref'),
-                                 '${{ github.event.pull_request.head.sha || github.sha }}')
+                                 '${{ inputs.merge || github.sha }}')
                 self.assertEqual(checkout['with']['fetch-depth'], '0')
                 proof = next(s for s in steps if s.get('name') == 'Verify source checkout')
                 self.assertEqual(steps.index(proof), steps.index(checkout) + 1)
                 self.assertEqual(proof['env']['EXPECTED_SOURCE_COMMIT'],
-                                 '${{ github.event.pull_request.head.sha || github.sha }}')
+                                 '${{ inputs.merge || github.sha }}')
                 self.assertNotIn('${{', proof['run'])
                 self.assertIn('git rev-parse HEAD', proof['run'])
                 self.assertIn('git rev-parse --is-shallow-repository', proof['run'])
@@ -263,7 +263,7 @@ else:
             self.assertEqual(checkout['with']['ref'], '${{ needs.resolve.outputs.source_commit }}')
             self.assertEqual(checkout['with']['fetch-depth'], '0')
         for job in jobs.values():
-            for step in job['steps']:
+            for step in job.get('steps', []):
                 self.assertNotIn('${{ inputs.', step.get('run', ''))
 
     def test_resume_has_no_build_signing_artifact_or_dependency(self):
@@ -279,7 +279,7 @@ else:
         jobs = workflow('release.yml')['jobs']
         for name, job in jobs.items():
             self.assertNotIn('secrets.', str(job.get('env', {})))
-            for step in job['steps']:
+            for step in job.get('steps', []):
                 if 'secrets.' in str(step):
                     self.assertIn(name, ('macos', 'windows'))
                     if step['name'] == 'Build macos preview artifacts with persistent signing':
@@ -298,7 +298,7 @@ else:
 
     def test_push_pr_ci_retains_both_platform_routes_without_secrets(self):
         data = workflow('ci.yml')
-        self.assertIn('push', data['on'])
+        self.assertIn('workflow_call', data['on'])
         self.assertIn('pull_request', data['on'])
         self.assertEqual(data['permissions'], {'contents': 'read'})
         self.assertNotIn('secrets.', str(data))

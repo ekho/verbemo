@@ -14,7 +14,9 @@ SHARED = MACOS | WINDOWS | {'call_integrations', 'scripts', 'macos_scripts'}
 def select_checks(paths):
     selected = set()
     for path in paths:
-        if path.startswith('.github/workflows/') or path == 'scripts/ci_changes.py':
+        if path.startswith('flutter_studio/'):
+            continue
+        if path.startswith('.github/workflows/') or path in ('scripts/ci_changes.py', 'scripts/ci_merge.py'):
             selected.update(CHECKS)
         elif path in ('VERSION', 'LICENSE', 'THIRD-PARTY-NOTICES.md') or path in (
                 'scripts/release.py', 'scripts/release_manifest.py', 'scripts/release_github.py', 'scripts/release.sh'):
@@ -89,7 +91,10 @@ def event_paths(event_name, event):
 if __name__ == '__main__':
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
     try:
-        paths = event_paths(os.environ['GITHUB_EVENT_NAME'], event)
+        if os.environ.get('CI_MERGE'):
+            paths = event_paths('push', {'before': 'HEAD^1', 'after': 'HEAD'})
+        else:
+            paths = event_paths(os.environ['GITHUB_EVENT_NAME'], event)
     except subprocess.CalledProcessError:
         paths = None  # New/force-pushed history: spend the checks instead of guessing.
     checks = dict.fromkeys(CHECKS, True) if paths is None else select_checks(paths)
