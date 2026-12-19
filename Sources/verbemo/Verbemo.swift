@@ -552,6 +552,20 @@ final class AppController {
             self?.window.cleanupChanged()
             self?.sessionsChanged()
         }
+        operations.observeHistory { [weak self] task, completion in
+            guard let self, mcp.listeningAddress != nil, let dir = task.session,
+                  MCPContract.normalizedRoot(dir.deletingLastPathComponent()) == MCPContract.normalizedRoot(root) else { return }
+            let state: String
+            switch completion {
+            case .completed?: state = "completed"
+            case .failed?: state = "failed"
+            case .cancelled?: state = "cancelled"
+            case nil: state = String(describing: task.state)
+            }
+            mcp.workspace.journal(root).record(id: task.id, tool: "processing",
+                meeting: MCPContract.meetingID(root: root, relative: dir.lastPathComponent), state: state, terminal: completion != nil,
+                stage: String(describing: task.kind))
+        }
         mcp.workspace.diagnostics = { [weak self] in
             guard let self else { return [:] }
             var fields: [String: MCPJSON] = [
@@ -845,7 +859,17 @@ final class AppController {
 
     private func finishImport(_ result: MediaImportCoordinator.Result) {
         if let job = mcp.workspace.importJob, job.id == importOperationID {
-            mcp.workspace.importJob = (job.id, .object(["state": .string(result.cancelled ? "cancelled" : "finished"),
+            let allowed = mcp.workspace.importSources
+            func item(_ source: URL, _ state: String, _ dir: URL?) -> MCPJSON? {
+                guard allowed.contains(source) else { return nil }
+                return .object(["file": .string(source.lastPathComponent), "state": .string(state),
+                    "meeting_id": .optional(dir.map { MCPContract.meetingID(root: root, relative: $0.lastPathComponent) })])
+            }
+            let items = result.imported.compactMap { item($0.source, "imported", $0.session) }
+                + result.duplicates.compactMap { item($0.source, "duplicate", $0.existingSession) }
+                + result.failures.compactMap { item($0.source, "failed", nil) }
+            mcp.workspace.importSources = []
+            mcp.workspace.importJob = (job.id, .object(["items": .array(items), "state": .string(result.cancelled ? "cancelled" : "finished"),
                 "imported": .int(result.imported.count), "duplicates": .int(result.duplicates.count),
                 "failed": .int(result.failures.count)]))
         }
@@ -1403,6 +1427,29 @@ extension AppController {
         let changed = MCPFailure(.contentChanged)
         let ok = MCPJSON.object(["ok": .bool(true)])
         guard !isStopping, pendingRoot == nil, MCPContract.normalizedRoot(root) == runtime.root else { throw changed }
+        if name == "list_job_history" || name == "get_job_history" {
+            return try mcp.workspace.journal(runtime.root).history(args)
+        }
+        // Leaving setup via navigate() completes the wizard and starts automatic features.
+        if window.presentingSetup {
+            if ["open_app_view", "request_setting_edit", "delete_model", "request_ktalk_setup", "check_for_updates"].contains(name) { throw changed }
+            if name == "request_local_action", let operation = try args.string("operation"),
+               ["microphone", "audio_test", "calendar_permission", "mcp", "storage"].contains(operation) { throw changed }
+        }
+        if name == "request_setting_edit" {
+            guard let key = try args.string("key"),
+                  let entry = SettingsSchema.everyEntry.first(where: { $0.path.joined(separator: ".") == key }) else { throw invalid }
+            window.navigate(SettingsPage.destination(for: entry.path))
+            window.bringToFront()
+            var state = "opened"
+            if key == "recordings_dir" {
+                let changedFolder = window.settings.setup.chooseRecordingsFolder {
+                    (try? runtime.check()) != nil && self.mcp.workspace.grants.contains("settings") && !self.isStopping
+                }
+                state = changedFolder ? "selected" : "declined"
+            }
+            return .object(["state": .string(state), "request_id": .string(UUID().uuidString)])
+        }
         if name == "check_provider" { return try await MCPPreferences.checkProvider(args) }
         if ["describe_settings", "validate_settings", "update_settings", "set_provider_secret"].contains(name) {
             if name == "update_settings", let key = try args.string("key") {
@@ -1410,11 +1457,18 @@ extension AppController {
                 switch key.split(separator: ".").first {
                 case "auto_record", "system_audio", "mic_voice_processing", "keep_audio": extra = "recording"
                 case "transcription", "summary", "speaker_names", "offline_echo_cancellation", "transcript_echo_filter": extra = "processing"
+                case "calendar", "calendar_ids": extra = "calendar"
                 case "cleanup": extra = "deletion"
                 case "live_transcription": extra = "live"
                 default: extra = nil
                 }
                 if let extra, !mcp.workspace.grants.contains(extra) { throw MCPFailure(.permissionDenied) }
+                if key == "calendar_ids" {
+                    guard calendar.authorized else { throw MCPFailure(.permissionDenied) }
+                    let available = Set((calendar.availableCalendars() ?? []).map(\.calendarIdentifier))
+                    let ids = (try args.string("value") ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                    guard Set(ids).isSubset(of: available) else { throw invalid }
+                }
             }
             if let revision = try args.string("settings_revision") {
                 guard let saved = mcp.workspace.settingsRevision, saved.id == revision,
@@ -1447,9 +1501,13 @@ extension AppController {
         if name == "list_models" {
             let storage = ModelStorage()
             let models = Platform.supportsLocalModels ? storage.all() : []
-            return .object(["items": .array(models.map { model in
+            let free = try? Home.current.url.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+            return .object(["free_bytes": .integer(free), "items": .array(models.map { model in
                 .object(["model_id": .string(model.name), "installed": .bool(storage.isReady(model)),
-                         "size_bytes": .int(model.bytes)])
+                         "size_bytes": .int(model.bytes), "download_bytes": .int(model.advertisedBytes),
+                         "downloading": .bool(window.settings.setup.downloading(model)),
+                         "partial": .bool(model.bytes > 0 && !storage.isReady(model)),
+                         "can_delete": .bool(model.bytes > 0 && window.settings.modelDeletionReason(model) == nil)])
             })])
         }
         let workspace = mcp.workspace
@@ -1459,9 +1517,11 @@ extension AppController {
             let snapshot = await liveTranscription.snapshot
             try runtime.check()
             guard self.session === session, workspace.grants.contains("live"), snapshot.isRecording else { throw changed }
-            let offset = try args.integer("offset") ?? 0
+            let cursor = try args.string("cursor")
+            guard cursor == nil || args.values["offset"] == nil else { throw invalid }
+            var offset = try args.integer("offset") ?? 0
             let limit = try args.integer("limit", range: 1...100) ?? 20
-            let page: [MCPJSON] = snapshot.entries.dropFirst(offset).prefix(limit).map { entry in
+            let all: [MCPJSON] = snapshot.entries.map { entry in
                 switch entry {
                 case .resumed: return .object(["resumed": .bool(true)])
                 case .speech(let block):
@@ -1469,7 +1529,22 @@ extension AppController {
                         "start_ms": .int(block.startMilliseconds), "provisional": .bool(block.isProvisional)])
                 }
             }
-            return .object(["items": .array(page), "total": .int(snapshot.entries.count)])
+            let meeting = session.dir.lastPathComponent
+            func digest(_ n: Int) throws -> String {
+                MCPContract.hash(try MCPJSON.array(Array(all.prefix(n))).encoded())
+            }
+            var gap = offset > all.count
+            if let cursor {
+                if let previous = workspace.liveCursor, previous.token == cursor, previous.meeting == meeting,
+                   previous.offset <= all.count, try digest(previous.offset) == previous.digest { offset = previous.offset }
+                else { gap = true }
+            }
+            if gap { offset = 0 }
+            let end = offset + min(limit, all.count - offset)
+            let next = UUID().uuidString
+            workspace.liveCursor = (next, meeting, end, try digest(end))
+            return .object(["items": .array(Array(all[offset..<end])), "total": .int(all.count),
+                            "gap": .bool(gap), "next_cursor": .string(next)])
         }
         if name == "preview_import" {
             workspace.media = nil
@@ -1490,6 +1565,7 @@ extension AppController {
             guard try preview.files.allSatisfy({ try MCPWorkspace.Input($0.url) == $0 }) else { throw changed }
             importFiles(preview.files.map(\.url))
             guard let job = importOperationID else { throw changed }
+            workspace.importSources = Set(preview.files.map(\.url))
             workspace.importJob = (job, .object(["state": .string("running")]))
             return .object(["job_id": .string(job.uuidString)])
         }
@@ -1535,8 +1611,41 @@ extension AppController {
                 }
             case "login_items": LoginItem.openSettings()
             case "config_folder": NSWorkspace.shared.open(Home.current.configDirectory)
-            case "setup", "audio_test": showSetup()
-            case "microphone": window.navigate(.recording); window.bringToFront()
+            case "setup": showSetup()
+            case "finish_setup":
+                guard workspace.grants.contains("settings"), workspace.grants.contains("recording") else {
+                    throw MCPFailure(.permissionDenied)
+                }
+                guard window.presentingSetup else { throw changed }
+                let confirm = NSAlert()
+                confirm.messageText = localised("Finish setup and start configured automation?", "Завершить настройку и запустить настроенную автоматизацию?")
+                confirm.addButton(withTitle: localised("Cancel", "Отмена"))
+                confirm.addButton(withTitle: localised("Finish", "Завершить"))
+                guard confirm.runModal() == .alertSecondButtonReturn else {
+                    return .object(["request_id": .string(request.uuidString), "state": .string("declined")])
+                }
+                try runtime.check()
+                guard window.presentingSetup, workspace.grants.isSuperset(of: ["settings", "recording", "navigation"]) else { throw changed }
+                window.navigate(.allMeetings)
+                return .object(["request_id": .string(request.uuidString), "state": .string("completed")])
+            case "audio_test", "microphone", "calendar_permission":
+                guard let operation = try args.string("operation") else { throw invalid }
+                window.navigate(operation == "calendar_permission" ? .calendar : .recording)
+                window.bringToFront()
+                let alert = NSAlert()
+                alert.messageText = localised("Allow the requested device or calendar check?", "Разрешить запрошенную проверку устройства или календаря?")
+                alert.informativeText = operation
+                alert.addButton(withTitle: localised("Cancel", "Отмена"))
+                alert.addButton(withTitle: localised("Continue", "Продолжить"))
+                guard alert.runModal() == .alertSecondButtonReturn else {
+                    return .object(["request_id": .string(request.uuidString), "state": .string("declined")])
+                }
+                try runtime.check()
+                guard workspace.grants.contains("navigation") else { throw changed }
+                await window.settings.setup.requestAccessCheck(operation)
+            case "cleanup_report":
+                guard workspace.grants.contains("deletion"), FileManager.default.fileExists(atPath: cleanup.reportURL.path) else { throw changed }
+                NSWorkspace.shared.open(cleanup.reportURL)
             case "mcp": window.navigate(.mcp); window.bringToFront()
             case "storage": window.navigate(.storage); window.bringToFront()
             case "recording_folder": openFolder()
@@ -1544,13 +1653,45 @@ extension AppController {
             }
             return .object(["request_id": .string(request.uuidString), "state": .string("requested")])
         }
+        if name == "request_meeting_action" {
+            guard let operation = try args.choice("operation", ["folder", "open_transcript", "copy_transcript", "copy_summary"]),
+                  let id = try args.string("meeting_id") else { throw invalid }
+            let format = try args.choice("format", ["text", "markdown"]) ?? "text"
+            let confirm = NSAlert()
+            confirm.messageText = localised("Allow an MCP action on the selected meeting?", "Разрешить действие MCP с выбранной встречей?")
+            confirm.informativeText = operation
+            confirm.addButton(withTitle: localised("Cancel", "Отмена"))
+            confirm.addButton(withTitle: localised("Allow", "Разрешить"))
+            guard confirm.runModal() == .alertSecondButtonReturn else { return .object(["state": .string("declined")]) }
+            try runtime.check()
+            guard workspace.grants.contains("navigation") else { throw changed }
+            try recordings.mcpMeetingAction(id, operation, plain: format == "text")
+            return .object(["state": .string("completed")])
+        }
+        if name == "list_library_view" {
+            let result = try await recordings.mcpView(args)
+            try runtime.check()
+            guard workspace.grants.contains("navigation"), MCPContract.normalizedRoot(root) == runtime.root else { throw changed }
+            return result
+        }
+        if name == "get_playback" {
+            guard let id = try args.string("meeting_id") else { throw invalid }
+            return try recordings.mcpPlayer(id)
+        }
         if name == "control_playback" {
             guard let id = try args.string("meeting_id") else { throw invalid }
             try recordings.controlMCPPlayback(id, args)
             return ok
         }
         if name == "open_app_view" {
-            guard let page = ApplicationNavigationState.Destination(rawValue: try args.string("view") ?? "") else { throw invalid }
+            let view = try args.string("view")
+            if view == "live" {
+                guard try args.string("meeting_id") == nil, window.recordingBarIsVisible else { throw changed }
+                window.showActiveRecording()
+                window.bringToFront()
+                return ok
+            }
+            guard let page = ApplicationNavigationState.Destination(rawValue: view ?? "") else { throw invalid }
             if let id = try args.string("meeting_id") {
                 guard page == .allMeetings else { throw invalid }
                 let relative = try await Task.detached { try MCPLibrary.meeting(id, runtime: runtime, includeArchives: false).relative }.value
@@ -1581,7 +1722,63 @@ extension AppController {
             }
             return .object(["meeting_id": .string(MCPContract.meetingID(root: root, relative: session.dir.lastPathComponent))])
         }
+        if name == "preview_batch_deletion" || (name == "delete_meetings" && workspace.batch != nil) {
+            let approved = name == "delete_meetings" ? workspace.batch : nil
+            let config = try MCPConfiguration.read(home: .current).raw
+            if let approved {
+                guard approved.id == (try args.string("preview_id")), approved.expires > .now,
+                      approved.config == config else { throw changed }
+                workspace.batch = nil
+            }
+            guard let ids = try approved?.items.map(\.id) ?? args.strings("meeting_ids"),
+                  (1...100).contains(ids.count), Set(ids).count == ids.count else { throw invalid }
+            let candidates = try await Task.detached {
+                try ids.map { id in
+                    let item = try MCPLibrary.meeting(id, runtime: runtime, retainedVersion: "", calendarDetails: true)
+                    guard item.recordingState == nil, runtime.processing[item.relative] == nil,
+                          !runtime.pendingDeletion(item.relative) else { throw changed }
+                    return MCPWorkspace.Candidate(id: id, relative: item.relative, revision: item.revision)
+                }
+            }.value
+            try runtime.check()
+            guard !isStopping, pendingRoot == nil, workspace.grants.contains("deletion"),
+                  MCPContract.normalizedRoot(root) == runtime.root, config == (try MCPConfiguration.read(home: .current)).raw else { throw changed }
+            let dirs = candidates.map { root.appendingPathComponent($0.relative, isDirectory: true) }
+            for dir in dirs {
+                guard !recordings.isBusy(dir), session?.dir != dir, !recordings.mcpPendingDeletion.contains(dir.lastPathComponent),
+                      (try dir.resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink == false else { throw changed }
+            }
+            guard let approved else {
+                let plan = MCPWorkspace.Batch(items: candidates, config: config)
+                workspace.preview = nil
+                workspace.batch = plan
+                return .object(["preview_id": .string(plan.id), "meeting_ids": .array(ids.map(MCPJSON.string)),
+                    "undo_ms": .int(6500), "expires_seconds": .int(300), "may_send_data": .bool(true)])
+            }
+            guard approved.items == candidates, approved.expires > .now else { throw changed }
+            let group = UUID().uuidString
+            let until = ContinuousClock.now.advanced(by: .milliseconds(6500))
+            var scheduled: [(String, UUID)] = []
+            let results = zip(ids, dirs).map { id, dir -> MCPJSON in
+                guard let token = try? recordings.scheduleMCPDeletion(dir) else {
+                    return .object(["meeting_id": .string(id), "state": .string("rejected")])
+                }
+                scheduled.append((id, token))
+                return .object(["meeting_id": .string(id), "state": .string("scheduled"), "deletion_id": .string(token.uuidString)])
+            }
+            workspace.undo = workspace.undo.filter { $0.value.until > .now }
+            workspace.undo[group] = (until, scheduled)
+            return .object(["deletion_id": .string(group), "items": .array(results), "undo_ms": .int(6500)])
+        }
         if name == "undo_deletion" {
+            if let id = try args.string("deletion_id"), let group = workspace.undo.removeValue(forKey: id) {
+                guard group.until > .now else { throw changed }
+                let results = group.items.map { meeting, token in
+                    MCPJSON.object(["meeting_id": .string(meeting),
+                        "state": .string(recordings.undoMCPDeletion(token) ? "undone" : "unavailable")])
+                }
+                return .object(["items": .array(results)])
+            }
             guard let token = UUID(uuidString: try args.string("deletion_id") ?? ""),
                   recordings.undoMCPDeletion(token) else { throw changed }
             return ok
@@ -1643,6 +1840,7 @@ extension AppController {
             } else if args.values["start_ms"] != nil || args.values["end_ms"] != nil { throw invalid }
             let preview = MCPWorkspace.Preview(meeting: id, revision: revision, operation: operation,
                 config: try MCPConfiguration.read(home: .current).raw, range: range, engine: engine)
+            mcp.workspace.batch = nil
             mcp.workspace.preview = preview
             return .object(["preview_id": .string(preview.id.uuidString), "meeting_id": .string(id),
                 "operation": .string(operation), "expires_seconds": .int(300),

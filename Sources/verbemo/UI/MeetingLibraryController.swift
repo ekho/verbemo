@@ -1227,6 +1227,57 @@ final class MeetingLibraryController: NSObject, NSSearchFieldDelegate {
     }
 
     /// A status-menu link must select its meeting even with a search/filter active.
+    func mcpView(_ args: MCPArguments) async throws -> MCPJSON {
+        let filter: ApplicationNavigationState.Destination
+        switch try args.string("view") {
+        case "all": filter = .allMeetings
+        case "attention": filter = .attention
+        case "processing": filter = .processing
+        default: throw MCPFailure(.invalidParams)
+        }
+        let offset = try args.integer("offset") ?? 0
+        let limit = try args.integer("limit", range: 1...100) ?? 20
+        reload()
+        await settled()
+        let rows = inventory.filter { !deletion.isPending($0.dir) &&
+            MeetingPresentation.matches($0, filter: filter, query: "", active: activeRecording) }
+        return .object(["total": .int(rows.count), "meeting_ids": .array(rows.dropFirst(offset).prefix(limit).map {
+            .string(MCPContract.meetingID(root: root, relative: $0.dir.lastPathComponent))
+        })])
+    }
+
+    func mcpMeetingAction(_ id: String, _ operation: String, plain: Bool) throws {
+        guard let item = selected, MCPContract.meetingID(root: root, relative: item.dir.lastPathComponent) == id,
+              (try item.dir.resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink == false else {
+            throw MCPFailure(.contentChanged)
+        }
+        if operation == "folder" { openFolderClicked(); return }
+        if operation == "open_transcript" {
+            let file = item.dir.appendingPathComponent("transcript.md")
+            guard currentActions.reason(for: .openTranscript) == nil,
+                  artifactDirectory == item.dir, selectedVersion?.isRequest != true,
+                  (try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])).map({
+                      $0.isRegularFile == true && $0.isSymbolicLink == false
+                  }) == true else { throw MCPFailure(.artifactNotReady) }
+            openTranscriptClicked()
+            return
+        }
+        let transcript = operation == "copy_transcript"
+        guard currentActions.reason(for: transcript ? .copyTranscript : .copySummary) == nil,
+              let dir = artifactDirectory, dir == item.dir, selectedVersion?.isRequest != true else {
+            throw MCPFailure(.artifactNotReady)
+        }
+        let before = pasteboard.changeCount
+        copyMeetingContent(transcript: transcript, plainText: plain)
+        guard before != pasteboard.changeCount else { throw MCPFailure(.artifactNotReady) }
+    }
+
+    func mcpPlayer(_ id: String) throws -> MCPJSON {
+        guard let dir = selected?.dir, MCPContract.meetingID(root: root, relative: dir.lastPathComponent) == id,
+              activeRecording?.dir != dir else { throw MCPFailure(.contentChanged) }
+        return try audioPlayer.mcpState()
+    }
+
     func controlMCPPlayback(_ id: String, _ args: MCPArguments) throws {
         guard let dir = selected?.dir, MCPContract.meetingID(root: root, relative: dir.lastPathComponent) == id,
               activeRecording?.dir != dir else { throw MCPFailure(.contentChanged) }

@@ -8,6 +8,34 @@ import Testing
         return try await MCPActions.call(command, .init(values: values))
     }
 
+    @Test func persistedReceiptDoesNotReplayOrPersistSecrets() async throws {
+        let home = Home.current
+        let key = UUID().uuidString
+        let input = MCPArguments(values: ["secret": .string("private-marker"), "idempotency_key": .string(key)])
+        let journal = MCPJournal(home: home, root: home.url)
+        let first = try await journal.run("set_provider_secret", args: input) {
+            .object(["configured": .bool(true), "private": .string("private-marker")])
+        }
+        #expect(first["receipt"]?["state"] == .string("returned"))
+        let reopened = MCPJournal(home: home, root: home.url)
+        let result = try await reopened.run("set_provider_secret", args: input) {
+            Issue.record("Duplicate call executed")
+            return .null
+        }
+        #expect(result["duplicate"] == .bool(true))
+        let files = try #require(FileManager.default.enumerator(at: home.configDirectory, includingPropertiesForKeys: nil))
+        for case let file as URL in files.allObjects where file.pathExtension == "json" {
+            #expect(try !String(contentsOf: file, encoding: .utf8).contains("private-marker"))
+        }
+        let history = try reopened.history(.init(values: [:]))
+        #expect(history["total"] == .int(1))
+        let operation = UUID()
+        journal.record(id: operation, tool: "processing", meeting: nil, state: "running", terminal: false, stage: "summary")
+        let interrupted = try reopened.history(.init(values: ["job_id": .string(operation.uuidString)]))
+        #expect(interrupted["state"] == .string("unknown"))
+        #expect(interrupted["stage"] == .string("summary"))
+    }
+
     @Test func sessionAccessIsIndependentAndRevocable() async throws {
         #expect(Config.update(path: MCPActions.path, value: true))
         let workspace = MCPWorkspace()

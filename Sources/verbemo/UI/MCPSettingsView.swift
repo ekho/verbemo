@@ -103,6 +103,7 @@ import AppKit
             ("live", localised("Read live speech", "Читать живую расшифровку")),
             ("imports", localised("Import locally selected recordings", "Импортировать выбранные на компьютере записи")),
             ("calendar", localised("Read calendars and link meetings", "Читать календари и связывать встречи")),
+            ("history", localised("Read processing and command history", "Читать историю обработки и команд")),
             ("navigation", localised("Control playback, open pages and request quit", "Управлять плеером, открывать разделы и запрашивать выход")),
             ("recording", localised("Control recording", "Управлять записью")),
             ("meetings", localised("Edit meetings", "Редактировать встречи")),

@@ -75,6 +75,14 @@ public static class McpLibrary
         if (root.Stamp != stamp) throw new McpFailure("content_changed");
         return new(meetings, warnings, Hash(Framed(new[] { stamp.Revision }.Concat(meetings.OrderBy(x => x.Id, StringComparer.Ordinal).Select(x => x.Id + ":" + x.Revision)).Append(Hash(Encode(warnings))))));
     }
+    public static (string Path, string Revision) InspectIdle(string id, Runtime runtime)
+    {
+        using var meeting = Get(id, runtime, calendarDetails: true);
+        if (meeting.RecordingState != null || runtime.Processing.ContainsKey(meeting.Relative)
+            || runtime.PendingDeletion(meeting.Relative)) throw new McpFailure("content_changed");
+        return (Path.Combine(runtime.Root, meeting.Relative), meeting.Revision);
+    }
+
     public static string ResolveIdle(string id, string revision, Runtime runtime, string? version = null)
     {
         using var meeting = Get(id, runtime, calendarDetails: true);

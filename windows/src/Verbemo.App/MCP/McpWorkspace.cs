@@ -35,6 +35,13 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
         ["delete_model"] = "models",
         ["assign_speaker"] = "meetings",
         ["check_provider"] = "secrets",
+        ["preview_batch_deletion"] = "deletion",
+        ["list_job_history"] = "history",
+        ["get_job_history"] = "history",
+        ["request_setting_edit"] = "settings",
+        ["list_library_view"] = "navigation",
+        ["get_playback"] = "navigation",
+        ["request_meeting_action"] = "navigation",
         ["open_app_view"] = "navigation",
         ["start_recording"] = "recording",
         ["change_recording"] = "recording",
@@ -44,7 +51,11 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
     };
     private sealed record Preview(string Id, string Meeting, string Revision, string Operation, long Until, string Settings, RecordingRange? Range, string? Engine);
     private Preview? preview;
-    private readonly Dictionary<string,(string Path, long Until)> deletions = [];
+    private sealed record Candidate(string Id, string Path, string Revision);
+    private sealed record Batch(string Id, long Until, string Settings, Candidate[] Items);
+    private Batch? batch;
+    private readonly Dictionary<string,(string Path, long Until, Guid Generation)> deletions = [];
+    private readonly Dictionary<string,(long Until, List<(string Meeting, string Token)> Items)> groups = [];
     private sealed record Media(string Path, long Size, DateTime WriteTime)
     {
         internal static Media Inspect(string path)
@@ -61,6 +72,7 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
     private readonly Lock liveLock = new();
     private readonly List<LiveLine> lines = [];
     private string? liveDirectory;
+    private (string Token, int Offset, string Digest)? liveCursor;
     private string? importJob;
     private CancellationTokenSource? importing;
     private JsonObject importResult = new();
@@ -81,7 +93,7 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
     {
         lock (liveLock)
         {
-            if (!recording || liveDirectory != path) lines.Clear();
+            if (!recording || liveDirectory != path) { lines.Clear(); liveCursor = null; }
             liveDirectory = recording ? path : null;
         }
     }
@@ -102,15 +114,18 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
     internal void DiscardPreview()
     {
         Interlocked.Exchange(ref pendingQuit, null);
+        Interlocked.Exchange(ref batch, null);
         Interlocked.Exchange(ref preview, null);
         Interlocked.Exchange(ref settingsRevision, null);
         Interlocked.Exchange(ref selection, null);
-        lock (liveLock) lines.Clear();
+        lock (liveLock) { lines.Clear(); liveCursor = null; }
     }
 
     private async Task RunImport(Media[] files, CancellationTokenSource source)
     {
         int imported = 0, failed = 0;
+        var results = new JsonArray();
+        importResult["items"] = results;
         try
         {
             foreach (var file in files)
@@ -119,17 +134,23 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
                 try
                 {
                     if (Media.Inspect(file.Path) != file) throw new McpFailure("content_changed");
-                    await app.ImportAsync(file.Path, source.Token);
+                    var dir = await app.ImportAsync(file.Path, source.Token);
+                    results.Add(new JsonObject { ["file"] = System.IO.Path.GetFileName(file.Path), ["state"] = "imported",
+                        ["meeting_id"] = McpContract.MeetingId(System.IO.Path.GetDirectoryName(dir)!, System.IO.Path.GetFileName(dir)) });
                     imported++;
                 }
                 catch (OperationCanceledException) { break; }
-                catch (Exception) { failed++; }
+                catch (Exception)
+                {
+                    results.Add(new JsonObject { ["file"] = System.IO.Path.GetFileName(file.Path), ["state"] = "failed" });
+                    failed++;
+                }
             }
         }
         finally
         {
             importResult = new() { ["state"] = source.IsCancellationRequested || !Grants.ContainsKey("imports") ? "cancelled" : "finished",
-                ["imported"] = imported, ["failed"] = failed };
+                ["imported"] = imported, ["failed"] = failed, ["items"] = results.DeepClone() };
             importing = null;
             source.Dispose();
         }
@@ -148,7 +169,21 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
         string Configuration() => McpContract.Hash(SettingsDocument.ToNode(app.Settings).ToJsonString());
         var operation = args.String("operation") ?? "delete";
         Preview? pending = null;
-        if (name is "delete_meetings" or "start_processing")
+        var approved = name == "delete_meetings" ? Volatile.Read(ref batch) : null;
+        Candidate[]? candidates = null;
+        if (name == "preview_batch_deletion" || approved != null)
+        {
+            if (approved != null && (approved.Id != args.String("preview_id") || approved.Until <= Environment.TickCount64 ||
+                Interlocked.CompareExchange(ref batch, null, approved) != approved)) throw changed;
+            var ids = approved?.Items.Select(i => i.Id).ToArray() ?? args.Strings("meeting_ids") ?? throw invalid;
+            if (ids.Length is < 1 or > 100 || ids.Distinct().Count() != ids.Length) throw invalid;
+            candidates = await Task.Run(() => ids.Select(meetingId =>
+            {
+                var item = McpLibrary.InspectIdle(meetingId, runtime);
+                return new Candidate(meetingId, item.Path, item.Revision);
+            }).ToArray(), token).ConfigureAwait(false);
+        }
+        else if (name is "delete_meetings" or "start_processing")
         {
             pending = Volatile.Read(ref preview);
             if (pending == null || pending.Id != args.String("preview_id") || pending.Operation != operation ||
@@ -168,8 +203,62 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
                 || string.Equals(directory, app.State.SessionDirectory, StringComparison.OrdinalIgnoreCase) && app.State.IsRecording
                 || new System.IO.DirectoryInfo(directory).Attributes.HasFlag(System.IO.FileAttributes.ReparsePoint))) throw changed;
             if (pending != null && pending.Settings != Configuration()) throw changed;
+            if (candidates != null)
+            {
+                if (candidates.Any(c => app.Deletions.IsPending(c.Path) || app.ProcessingStatusFor(c.Path)?.IsBusy == true ||
+                    string.Equals(c.Path, app.State.SessionDirectory, StringComparison.OrdinalIgnoreCase) && app.State.IsRecording ||
+                    new System.IO.DirectoryInfo(c.Path).Attributes.HasFlag(System.IO.FileAttributes.ReparsePoint))) throw changed;
+                if (approved == null)
+                {
+                    var planId = Guid.NewGuid().ToString();
+                    Interlocked.Exchange(ref preview, null);
+                    Interlocked.Exchange(ref batch, new Batch(planId, Environment.TickCount64 + 300000, Configuration(), candidates));
+                    return new JsonObject { ["preview_id"] = planId, ["expires_seconds"] = 300, ["undo_ms"] = 6500,
+                        ["may_send_data"] = true, ["meeting_ids"] = System.Text.Json.JsonSerializer.SerializeToNode(candidates.Select(c => c.Id)) };
+                }
+                if (!approved.Items.SequenceEqual(candidates) || approved.Settings != Configuration() || approved.Until <= Environment.TickCount64) throw changed;
+                var group = Guid.NewGuid().ToString();
+                var until = Environment.TickCount64 + 6500;
+                var items = new JsonArray();
+                var tokens = new List<(string, string)>();
+                foreach (var old in groups.Where(x => x.Value.Until <= Environment.TickCount64).ToArray()) groups.Remove(old.Key);
+                foreach (var old in deletions.Where(x => x.Value.Until <= Environment.TickCount64).ToArray()) deletions.Remove(old.Key);
+                foreach (var candidate in candidates)
+                {
+                    Guid? generation;
+                    try { generation = app.Deletions.ScheduleTracked(candidate.Path); }
+                    catch (InvalidOperationException) { generation = null; }
+                    var resultItem = new JsonObject { ["meeting_id"] = candidate.Id,
+                        ["state"] = generation == null ? "rejected" : "scheduled" };
+                    if (generation != null)
+                    {
+                        var key = Guid.NewGuid().ToString();
+                        deletions[key] = (candidate.Path, until, generation.Value);
+                        tokens.Add((candidate.Id, key));
+                        resultItem["deletion_id"] = key;
+                    }
+                    items.Add(resultItem);
+                }
+                groups[group] = (until, tokens);
+                return new JsonObject { ["deletion_id"] = group, ["undo_ms"] = 6500, ["items"] = items };
+            }
             switch (name)
             {
+                case "request_setting_edit":
+                    var settingKey = args.String("key") ?? throw invalid;
+                    if (!SettingsSchema.Entries.Any(e => e.Path == settingKey)) throw invalid;
+                    if (Application.Current.MainWindow is not ApplicationWindow editor) throw changed;
+                    editor.ShowDestination(SettingsContentView.Destination(settingKey));
+                    editor.Reveal();
+                    var editState = "opened";
+                    if (settingKey == "recordings_dir")
+                    {
+                        editState = editor.ChooseRecordingsFolder(() => {
+                            runtime.Check();
+                            return !token.IsCancellationRequested && Grants.ContainsKey("settings");
+                        }) ? "selected" : "declined";
+                    }
+                    return new JsonObject { ["request_id"] = Guid.NewGuid().ToString(), ["state"] = editState };
                 case "check_provider": return await McpPreferences.CheckProvider(args, token);
                 case "describe_settings" or "validate_settings" or "update_settings" or "set_provider_secret":
                     if (name == "update_settings")
@@ -213,8 +302,13 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
                 case "list_models":
                     var models = Verbemo.Core.Processing.ModelCatalog.Models.Select(pair => new {
                         model_id = pair.Key, installed = app.IsLocalModelReady(pair.Key),
-                        size_bytes = app.LocalModelBytes(pair.Key), downloading = app.IsLocalModelDownloading(pair.Key) });
-                    return new JsonObject { ["items"] = System.Text.Json.JsonSerializer.SerializeToNode(models) };
+                        size_bytes = app.LocalModelBytes(pair.Key), downloading = app.IsLocalModelDownloading(pair.Key),
+                        partial = !app.IsLocalModelReady(pair.Key) && app.LocalModelBytes(pair.Key) > 0,
+                        download_bytes = pair.Value.Size, can_delete = app.LocalModelBytes(pair.Key) > 0 &&
+                            !app.ModelInUse(pair.Key) && !app.IsLocalModelDownloading(pair.Key) });
+                    var drive = System.IO.Path.GetPathRoot(app.ConfigPath);
+                    return new JsonObject { ["items"] = System.Text.Json.JsonSerializer.SerializeToNode(models),
+                        ["free_bytes"] = drive == null ? null : new System.IO.DriveInfo(drive).AvailableFreeSpace };
                 case "read_live_transcript":
                     lock (liveLock)
                     {
@@ -222,9 +316,23 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
                             McpContract.MeetingId(runtime.Root, System.IO.Path.GetFileName(liveDirectory)) != id) throw changed;
                         var offset = (int)(args.Integer("offset", null, 0, int.MaxValue) ?? 0);
                         var limit = (int)(args.Integer("limit", null, 1, 100) ?? 20);
-                        var livePage = lines.Skip(offset).Take(limit).Select(line => new { speaker = line.Speaker, text = line.Text,
-                            start_ms = (long)line.At.TotalMilliseconds, provisional = !line.IsFinal });
-                        return new JsonObject { ["items"] = System.Text.Json.JsonSerializer.SerializeToNode(livePage), ["total"] = lines.Count };
+                        var all = lines.Select(line => new { speaker = line.Speaker, text = line.Text,
+                            start_ms = (long)line.At.TotalMilliseconds, provisional = !line.IsFinal }).ToArray();
+                        string Digest(int n) => McpContract.Hash(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(all.Take(n)));
+                        var gap = offset > all.Length;
+                        if (args.String("cursor") is { } cursor)
+                        {
+                            if (values.ContainsKey("offset")) throw invalid;
+                            if (liveCursor is { } last && last.Token == cursor && last.Offset <= all.Length && last.Digest == Digest(last.Offset))
+                                offset = last.Offset;
+                            else gap = true;
+                        }
+                        if (gap) offset = 0;
+                        var end = offset + Math.Min(limit, all.Length - offset);
+                        var next = Guid.NewGuid().ToString();
+                        liveCursor = (next, end, Digest(end));
+                        return new JsonObject { ["items"] = System.Text.Json.JsonSerializer.SerializeToNode(all.Skip(offset).Take(limit)),
+                            ["total"] = all.Length, ["gap"] = gap, ["next_cursor"] = next };
                     }
                 case "preview_import":
                     selection = null;
@@ -286,7 +394,18 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
                             break;
                         case "config_folder": VerbemoRuntime.Open(System.IO.Path.GetDirectoryName(app.ConfigPath)!); break;
                         case "login_items": VerbemoRuntime.Open("ms-settings:startupapps"); break;
-                        case "setup" or "audio_test": App.ShowSetup(); break;
+                        case "setup": App.ShowSetup(); break;
+                        case "finish_setup":
+                            if (!Grants.ContainsKey("settings") || !Grants.ContainsKey("recording")) throw new McpFailure("permission_denied");
+                            if (app.IsSetupComplete) throw changed;
+                            if (System.Windows.MessageBox.Show(T("Finish setup and start configured automation?", "Завершить настройку и запустить настроенную автоматизацию?"),
+                                "Verbemo", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+                                return new JsonObject { ["request_id"] = request, ["state"] = "declined" };
+                            runtime.Check();
+                            if (!Grants.ContainsKey("settings") || !Grants.ContainsKey("recording") || !Grants.ContainsKey("navigation")) throw changed;
+                            await app.CompleteSetupAsync();
+                            return new JsonObject { ["request_id"] = request, ["state"] = "completed" };
+                        case "audio_test": VerbemoRuntime.Open("ms-settings:sound"); break;
                         case "microphone": MicrophoneAccess.OpenSettings(); break;
                         case "mcp" or "storage":
                             if (Application.Current.MainWindow is not ApplicationWindow target) throw changed;
@@ -297,6 +416,32 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
                         default: throw invalid;
                     }
                     return new JsonObject { ["request_id"] = request, ["state"] = "requested" };
+                case "request_meeting_action":
+                    if (operation is not ("folder" or "copy_transcript" or "copy_summary") ||
+                        args.String("format") is not (null or "text" or "markdown")) throw invalid;
+                    if (Application.Current.MainWindow is not ApplicationWindow actionWindow) throw changed;
+                    if (System.Windows.MessageBox.Show(T("Allow an MCP action on the selected meeting?", "Разрешить действие MCP с выбранной встречей?") +
+                        Environment.NewLine + operation, "Verbemo", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+                        return new JsonObject { ["state"] = "declined" };
+                    runtime.Check();
+                    if (!Grants.ContainsKey("navigation")) throw changed;
+                    await actionWindow.Library.McpMeetingAction(id!, operation, args.String("format") == "markdown",
+                        () => Grants.ContainsKey("navigation") && !token.IsCancellationRequested);
+                    return new JsonObject { ["state"] = "completed" };
+                case "list_library_view":
+                {
+                    if (Application.Current.MainWindow is not ApplicationWindow libraryWindow) throw changed;
+                    var filter = args.String("view") switch { "all" => MeetingFilter.All, "processing" => MeetingFilter.Processing,
+                        "attention" => MeetingFilter.Attention, _ => throw invalid };
+                    var rows = libraryWindow.Library.McpView(runtime.Root, filter);
+                    var skip = (int)(args.Integer("offset", null, 0, int.MaxValue) ?? 0);
+                    var take = (int)(args.Integer("limit", null, 1, 100) ?? 20);
+                    return new JsonObject { ["total"] = rows.Length,
+                        ["meeting_ids"] = System.Text.Json.JsonSerializer.SerializeToNode(rows.Skip(skip).Take(take)) };
+                }
+                case "get_playback":
+                    if (Application.Current.MainWindow is not ApplicationWindow playerWindow) throw changed;
+                    return playerWindow.Library.Player.McpState(runtime.Root, id!);
                 case "control_playback":
                     if (Application.Current.MainWindow is not ApplicationWindow main) throw changed;
                     main.Library.Player.Control(runtime.Root, id!, args);
@@ -344,6 +489,7 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
                     }
                     else if (values.ContainsKey("start_ms") || values.ContainsKey("end_ms")) throw invalid;
                     var ticket = new Preview(Guid.NewGuid().ToString(), id!, args.String("revision")!, operation, Environment.TickCount64 + 300000, Configuration(), range, engine);
+                    Interlocked.Exchange(ref batch, null);
                     Interlocked.Exchange(ref preview, ticket);
                     return new JsonObject { ["preview_id"] = ticket.Id, ["meeting_id"] = id, ["operation"] = operation,
                         ["engine"] = engine ?? app.Settings.Transcription.Engine,
@@ -352,12 +498,25 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
                 case "delete_meetings":
                     foreach (var old in deletions.Where(x => x.Value.Until <= Environment.TickCount64).ToArray()) deletions.Remove(old.Key);
                     var deletion = Guid.NewGuid().ToString();
-                    deletions[deletion] = (directory!, Environment.TickCount64 + 6500);
-                    app.Deletions.Schedule(directory!);
+                    var reservation = app.Deletions.ScheduleTracked(directory!) ?? throw changed;
+                    deletions[deletion] = (directory!, Environment.TickCount64 + 6500, reservation);
                     return new JsonObject { ["deletion_id"] = deletion, ["undo_ms"] = 6500 };
                 case "undo_deletion":
-                    if (!deletions.Remove(args.String("deletion_id") ?? throw invalid, out var entry) ||
-                        entry.Until <= Environment.TickCount64 || !app.Deletions.TryUndo(entry.Path)) throw changed;
+                    var undoId = args.String("deletion_id") ?? throw invalid;
+                    if (groups.Remove(undoId, out var undo))
+                    {
+                        if (undo.Until <= Environment.TickCount64) throw changed;
+                        var undone = new JsonArray();
+                        foreach (var pair in undo.Items)
+                        {
+                            var success = deletions.Remove(pair.Token, out var targetEntry) &&
+                                app.Deletions.TryUndo(targetEntry.Path, targetEntry.Generation);
+                            undone.Add(new JsonObject { ["meeting_id"] = pair.Meeting, ["state"] = success ? "undone" : "unavailable" });
+                        }
+                        return new JsonObject { ["items"] = undone };
+                    }
+                    if (!deletions.Remove(undoId, out var entry) ||
+                        entry.Until <= Environment.TickCount64 || !app.Deletions.TryUndo(entry.Path, entry.Generation)) throw changed;
                     break;
                 case "assign_speaker":
                     var speaker = args.String("speaker_id") ?? throw invalid;

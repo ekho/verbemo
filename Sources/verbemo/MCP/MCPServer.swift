@@ -226,7 +226,11 @@ enum MCPServer {
             case "get_meeting_summary": keys = ["meeting_id", "version_id", "cursor"]; required = ["meeting_id"]
             default: keys = ["meeting_id"]; required = ["meeting_id"]
             }
-            if let command { keys = command.keys; required = command.required }
+            if let command {
+                keys = command.keys
+                if command.writes { keys.insert("idempotency_key") }
+                required = command.required
+            }
             let properties = keys.reduce(into: [String: Value]()) { result, key in
                 let type = ["meeting_ids", "keys", "participants", "events", "sections", "exclude_meeting_ids"].contains(key) ? "array" : ["limit", "offset", "timeout_seconds", "retention_days", "backfill_rate", "start_ms", "end_ms"].contains(key) ? "integer" : (["enabled", "confirm", "repeat_sent"].contains(key) || key.hasPrefix("has_")) ? "boolean" : "string"
                 var schema: [String: Value] = ["type": .string(type)]

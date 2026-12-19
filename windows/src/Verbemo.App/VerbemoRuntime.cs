@@ -150,6 +150,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         processing.StatusChanged += (_, status) =>
         {
             if (status.SessionDirectory is { } directory) mcpProcessing[directory] = status;
+            Mcp.Observe(Settings.RecordingsDirectory, status);
             ProcessingStatusChanged?.Invoke(this, status);
             if (status.Stage == "complete" && status.SessionDirectory is not null)
                 Notify("Verbemo", status.Message, NotificationKind.Information);

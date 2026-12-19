@@ -47,3 +47,51 @@ class WorkspaceContract(unittest.TestCase):
             for scope, _, _ in entries.values():
                 if scope not in {"base", "allow_event_changes"}:
                     self.assertIn(f'("{scope}",', view.read_text())
+
+COVERAGE = CATALOG.parent / "audits/2026-12-19-ui-mcp/coverage.md"
+
+
+def routes(mac):
+    schema = (MAC.parent / "Settings/SettingsSchema.swift" if mac else
+              WIN.parent.parent / "Verbemo.Core/Configuration/SettingsSchema.cs").read_text()
+    if mac:
+        keys = [".".join(json.loads(path)) for path in re.findall(r'^\s*Entry\((\[[^\]\n]+\])\s*,', schema, re.M)]
+        assert len(keys) + 1 == len(re.findall(r'^\s*Entry\(', schema, re.M))
+        assert "Entry(Config.Key.ktalkLaunch.path," in schema
+        keys.append(re.search(r'case ktalkLaunch = "(.*?)"', (MAC.parent / "Settings/ConfigKeys.swift").read_text())[1])
+    else:
+        keys = re.findall(r'^\s*new\("([a-z0-9._]+)",', schema, re.M)
+    prefs = (MAC / "MCPPreferences.swift" if mac else WIN / "McpPreferences.cs").read_text()
+    editable = set(re.findall(r'"([^"]+)"', prefs.split("= [", 1)[1].split("]", 1)[0]))
+    result = {}
+    for key in keys:
+        result[key] = "update_settings" if key in editable else "request_setting_edit"
+        if key.endswith("api_key_path"):
+            result[key] = "set_provider_secret / request_setting_edit"
+        elif key == "event_actions":
+            result[key] = "create_event_action / update_event_action / delete_event_action"
+        elif key == "event_action_timeout_seconds":
+            result[key] = "update_event_settings"
+    return result
+
+
+def coverage():
+    mac, win = routes(True), routes(False)
+    rows = ["| Параметр | macOS | Windows |", "|---|---|---|"]
+    for key in sorted(mac.keys() | win.keys()):
+        rows.append(f"| `{key}` | {mac.get(key, '—')} | {win.get(key, '—')} |")
+    return "\n".join(rows)
+
+
+class SettingsAndNavigation(unittest.TestCase):
+    def test_settings(self):
+        self.assertIn(coverage(), COVERAGE.read_text())
+
+    def test_pages(self):
+        swift = (MAC.parent / "UI/ApplicationNavigationState.swift").read_text()
+        csharp = (WIN.parent / "ApplicationNavigationState.cs").read_text()
+        common = set("allMeetings processing attention general recording eventActions transcription summary storage mcp about".split())
+        self.assertEqual(set(swift.split("enum Destination:", 1)[1].split("case ", 1)[1].splitlines()[0].split(", ")),
+                         common | {"ktalk", "calendar"})
+        pages = csharp.split("enum ApplicationDestination", 1)[1].split("{", 1)[1].split("}", 1)[0].strip()
+        self.assertEqual({name[0].lower() + name[1:] for name in pages.split(", ")}, common | {"live"})

@@ -96,6 +96,18 @@ final class ProcessingOperations: @unchecked Sendable {
     }
     private let lock = NSLock()
     private var entries: [UUID: Entry] = [:]
+    private var observer: (@MainActor @Sendable (Snapshot, Completion?) -> Void)?
+
+    func observeHistory(_ callback: @escaping @MainActor @Sendable (Snapshot, Completion?) -> Void) {
+        lock.withLock { observer = callback }
+    }
+
+    // Only enqueue while holding the registry lock. File IO and callbacks
+    // must not run under it. The main queue preserves the transition order.
+    private func enqueueHistory(_ snapshot: Snapshot, _ completion: Completion? = nil) {
+        guard let observer else { return }
+        DispatchQueue.main.async { observer(snapshot, completion) }
+    }
     private var generations: [URL: WeakGeneration] = [:]
     private var accepting = true
 
@@ -118,6 +130,7 @@ final class ProcessingOperations: @unchecked Sendable {
             entries[id] = Entry(snapshot: Snapshot(id: id, session: session,
                 kind: kind, state: .waiting, result: ResultHandle(),
                 generation: generation, generationToken: generation?.current))
+            if let snapshot = entries[id]?.snapshot { enqueueHistory(snapshot) }
             return Ticket(id: id, owner: self)
         }
     }
@@ -213,6 +226,7 @@ final class ProcessingOperations: @unchecked Sendable {
         try lock.withLock {
             guard var entry = entries[id], entry.cancel == nil else { throw CancellationError() }
             entry.snapshot = entry.snapshot.updating(state: .running)
+            enqueueHistory(entry.snapshot)
             let context = Context(owner: self, id: id, session: entry.snapshot.session)
             let task = Task {
                 do {
@@ -247,6 +261,7 @@ final class ProcessingOperations: @unchecked Sendable {
             }
             // No task or resources exist for a reservation that never started.
             entries.removeValue(forKey: id)
+            enqueueHistory(entry.snapshot, .cancelled)
             return (entry.snapshot.result, nil)
         }
         guard let request else { return false }
@@ -261,6 +276,7 @@ final class ProcessingOperations: @unchecked Sendable {
         let outcome: Completion
         if result == .completed, let reported = entry.reportedResult { outcome = reported }
         else { outcome = result }
+        lock.withLock { enqueueHistory(entry.snapshot, outcome) }
         entry.snapshot.result.finish(outcome)
         lock.withLock { pruneGenerations() }
     }

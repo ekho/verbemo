@@ -331,6 +331,15 @@ final class MeetingPlaybackView: JournalSurface {
         waveform.positionMs = Int((target * 1000).rounded())
     }
 
+    func mcpState() throws -> MCPJSON {
+        let position = player.currentTime().seconds
+        guard position.isFinite, duration.isFinite, duration > 0, player.currentItem?.status == .readyToPlay,
+              rates.indices.contains(speed.indexOfSelectedItem) else { throw MCPFailure(.artifactNotReady) }
+        return .object(["position_ms": .number((position * 1000).rounded()), "duration_ms": .number((duration * 1000).rounded()),
+            "playing": .bool(player.rate != 0), "speed": .number(Double(rates[speed.indexOfSelectedItem])),
+            "volume": .number(Double(player.volume))])
+    }
+
     func controlMCP(_ args: MCPArguments) throws {
         let invalid = MCPFailure(.invalidParams)
         guard duration > 0, player.currentItem?.status == .readyToPlay else { throw MCPFailure(.artifactNotReady) }
@@ -338,9 +347,10 @@ final class MeetingPlaybackView: JournalSurface {
         case "play": if player.rate == 0 { togglePlayback() }
         case "pause": player.pause()
         case "stop": stopPlayback()
-        case "seek":
+        case "seek", "play_from":
             guard let ms = try args.integer("start_ms"), Double(ms) / 1000 <= duration else { throw invalid }
-            seek(to: Double(ms) / 1000)
+            if try args.string("operation") == "play_from" { play(from: Double(ms) / 1000) }
+            else { seek(to: Double(ms) / 1000) }
         case "speed":
             guard let value = Float(try args.string("value") ?? ""), let index = rates.firstIndex(of: value) else { throw invalid }
             speed.selectItem(at: index)

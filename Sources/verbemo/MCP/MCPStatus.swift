@@ -8,6 +8,7 @@ enum MCPStatus {
         if name == "get_capabilities" {
             return .object(["platform": .string("macos"),
                             "version": .string(Runtime.appBundle?.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development"),
+                            "build": .string(Runtime.appBundle?.infoDictionary?["CFBundleVersion"] as? String ?? "development"),
                             "required_grants": .object(MCPWorkspace.scopes.mapValues(MCPJSON.string)), "tools": .array(MCPContract.tools.map(MCPJSON.string)),
                             "session_grants": .array(grants.sorted().map(MCPJSON.string)), "allow_event_changes": .bool(MCPActions.permitted)])
         }

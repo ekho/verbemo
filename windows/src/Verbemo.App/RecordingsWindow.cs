@@ -390,7 +390,7 @@ internal sealed class RecordingsWindow : Window
         try { await CopyArtifactAsync(directory, action == MeetingAction.CopySummary ? "summary.md" : "transcript.md", markdown); }
         catch (Exception error) when (error is IOException or System.Runtime.InteropServices.ExternalException) { Ui.ShowError(Ui.OwnerOf(layout), "Verbemo", error.Message); }
     }
-    private static async Task CopyArtifactAsync(string directory, string artifact, bool markdown)
+    private static async Task CopyArtifactAsync(string directory, string artifact, bool markdown, Func<bool>? authorized = null)
     {
         var content = await File.ReadAllTextAsync(Path.Combine(directory, artifact));
         if (!markdown)
@@ -399,11 +399,32 @@ internal sealed class RecordingsWindow : Window
             preview.ShowMarkdown(content);
             content = new System.Windows.Documents.TextRange(preview.Document.ContentStart, preview.Document.ContentEnd).Text;
         }
+        if (authorized != null && !authorized()) throw new Verbemo.Core.MCP.McpFailure("content_changed");
         System.Windows.Clipboard.SetText(content);
     }
 
     public void SetFilter(MeetingFilter value) { filter = value; ApplyFilter(); }
     public void ShowList() { search.Text = ""; detailOpen = false; UpdateLayoutMode(); }
+    internal async Task McpMeetingAction(string id, string operation, bool markdown, Func<bool> authorized)
+    {
+        if (Selected is not { } row || Verbemo.Core.MCP.McpContract.MeetingId(runtime.Settings.RecordingsDirectory,
+            Path.GetFileName(row.Item.Directory)) != id || File.GetAttributes(row.Item.Directory).HasFlag(FileAttributes.ReparsePoint))
+            throw new Verbemo.Core.MCP.McpFailure("content_changed");
+        if (operation == "folder") { OpenFolder(row); return; }
+        var summary = operation == "copy_summary";
+        if (ActionState().Reason(summary ? MeetingAction.CopySummary : MeetingAction.CopyTranscript) != null ||
+            ArtifactDirectory != row.Item.Directory) throw new Verbemo.Core.MCP.McpFailure("artifact_not_ready");
+        var artifact = summary ? "summary.md" : "transcript.md";
+        if (File.GetAttributes(Path.Combine(row.Item.Directory, artifact)).HasFlag(FileAttributes.ReparsePoint))
+            throw new Verbemo.Core.MCP.McpFailure("content_changed");
+        await CopyArtifactAsync(row.Item.Directory, artifact, markdown, () => authorized() && Selected == row);
+    }
+
+    internal string[] McpView(string root, MeetingFilter filter) => allRows
+        .Where(row => !runtime.Deletions.IsPending(row.Item.Directory) &&
+            MeetingPresentation.Matches(row.Item, filter, "", row.Status?.IsBusy == true))
+        .Select(row => Verbemo.Core.MCP.McpContract.MeetingId(root, System.IO.Path.GetFileName(row.Item.Directory))).ToArray();
+
     internal int AttentionCount => allRows.Count(row => MeetingPresentation.Matches(row.Item, MeetingFilter.Attention, "", false));
     internal string? TitleFor(string directory) => allRows.FirstOrDefault(row => row.Item.Directory.Equals(directory, StringComparison.OrdinalIgnoreCase))?.Item.Title;
     public FrameworkElement ExtractSidebar()

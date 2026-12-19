@@ -108,6 +108,7 @@ final class ApplicationWindow: NSObject, NSWindowDelegate {
     }
     private var appearance: AppearanceController?
     private var presentedSetup: SetupPage?
+    var presentingSetup: Bool { presentedSetup != nil }
     private var keepsDockIcon = Config.dockIcon()
     var toolbarIsHidden: Bool { toolbar.isHidden }
     var primaryActionsAreVisible: Bool { !primaryActions.isHiddenOrHasHiddenAncestor }

@@ -4,7 +4,7 @@ import Foundation
 /// credential path, hook or MCP grant through this editor.
 enum MCPPreferences {
     static let editable: Set<String> = [
-        "cleanup.mode", "cleanup.days",
+        "window", "calendar", "calendar_ids", "cleanup.mode", "cleanup.days",
         "interface_language", "interface_theme", "user_email", "user_name", "menu_bar_icon", "dock_icon", "taskbar_icon", "tray_icon",
         "auto_record.enabled", "auto_record.apps", "auto_record.ignore_apps", "auto_record.any_app", "auto_record.calendar", "auto_record.mic_activity",
         "auto_record.start_delay_seconds", "auto_record.stop_delay_seconds", "auto_record.min_duration_seconds", "auto_record.max_duration_minutes", "auto_record.silence_stop_minutes",
@@ -51,11 +51,18 @@ enum MCPPreferences {
     static func apply(_ name: String, _ args: MCPArguments) throws -> MCPJSON {
         let invalid = MCPFailure(.invalidParams)
         if name == "set_provider_secret" {
-            guard let provider = try args.choice("provider", ["openai", "assemblyai", "elevenlabs", "anthropic"]),
+            guard let provider = try args.choice("provider", ["openai", "assemblyai", "elevenlabs", "anthropic", "openai-compatible"]),
                   let secret = try args.string("secret"), !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !secret.contains(where: { $0.isNewline }) else { throw invalid }
-            let slot = provider == "anthropic" ? Credentials.summarySlot(for: "anthropic-api", in: Config.raw())
-                : Credentials.transcriptionSlot(for: provider, in: Config.raw())
+            let slot: Credentials.Slot
+            switch provider {
+            case "openai-compatible":
+                guard Config.summary().openAICompatible else { throw invalid }
+                slot = Credentials.summarySlot(for: "openai-api", in: Config.raw())
+                guard slot.path == Credentials.openAICompatibleKeyPath else { throw MCPFailure(.permissionDenied) }
+            case "anthropic": slot = Credentials.summarySlot(for: "anthropic-api", in: Config.raw())
+            default: slot = Credentials.transcriptionSlot(for: provider, in: Config.raw())
+            }
             guard slot.isVerbemos, !slot.isNamedInConfig else { throw MCPFailure(.permissionDenied) }
             try Credentials.writeSecret(secret, to: slot.path)
             return .object(["configured": .bool(true)])

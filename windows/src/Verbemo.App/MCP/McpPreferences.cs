@@ -43,6 +43,7 @@ internal static class McpPreferences
         {
             var slot = args.String("provider") switch
             {
+                "openai-compatible" when app.Settings.Summary.UsesCompatibleOpenAi => SecretNames.OpenAiCompatible,
                 "openai" => SecretNames.OpenAi, "anthropic" => SecretNames.Anthropic,
                 "assemblyai" => SecretNames.AssemblyAi, "elevenlabs" => SecretNames.ElevenLabs,
                 _ => throw invalid

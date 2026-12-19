@@ -13,6 +13,7 @@ internal static class McpStatus
         runtime.Check();
         if (name == "get_capabilities")
             return new() { ["platform"] = "windows", ["version"] = VerbemoRuntime.AppVersion,
+                ["build"] = typeof(McpStatus).Assembly.GetName().Version?.ToString(),
                 ["required_grants"] = JsonSerializer.SerializeToNode(McpWorkspace.Scopes), ["tools"] = JsonSerializer.SerializeToNode(McpContract.Tools),
                 ["session_grants"] = JsonSerializer.SerializeToNode(grants), ["allow_event_changes"] = allowChanges };
 

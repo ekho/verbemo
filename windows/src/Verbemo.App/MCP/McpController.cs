@@ -14,6 +14,10 @@ internal sealed class McpController(AppSettingsStore store, SecretStore secrets,
     IReadOnlyDictionary<string, JsonNode?> applied, McpActions? actions = null) : IAsyncDisposable
 {
     internal McpWorkspace? Workspace => actions?.Workspace;
+    internal void Observe(string root, ProcessingStatus status)
+    {
+        if (ActiveEndpoint != null) actions?.Journal.Observe(root, status);
+    }
     internal const string TokenName = "mcp.token";
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly McpLimits limits = new();

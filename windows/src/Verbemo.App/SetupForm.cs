@@ -546,14 +546,16 @@ internal sealed class SetupForm
         box.KeyDown += (_, args) => { if (args.Key == Key.Enter) Commit(); };
     }
 
-    private void ChooseFolder()
+    private void ChooseFolder() => ChooseRecordingsFolder(() => true);
+
+    internal bool ChooseRecordingsFolder(Func<bool> authorized)
     {
         var dialog = new Microsoft.Win32.OpenFolderDialog
         {
             Title = T("Where recordings go", "Куда складывать записи"),
             InitialDirectory = runtime.Settings.RecordingsDirectory,
         };
-        if (dialog.ShowDialog(Owner) != true) return;
+        if (dialog.ShowDialog(Owner) != true || !authorized()) return false;
         Change(settings => settings.RecordingsDirectory = dialog.FolderName);
         // A recording running now finishes in the folder it started in, and that is
         // worth saying before somebody goes looking for it in the new one.
@@ -561,6 +563,7 @@ internal sealed class SetupForm
             ? T("The recording in progress stays in the old folder; the next one goes here.",
                 "Идущая запись останется в старой папке, следующая ляжет сюда.")
             : FolderAdvice;
+        return true;
     }
 
     private static string FolderAdvice => T("Outside Documents, so OneDrive doesn’t copy meetings anywhere by itself.",

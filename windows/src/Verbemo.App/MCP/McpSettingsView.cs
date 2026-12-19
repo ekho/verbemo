@@ -63,6 +63,7 @@ internal sealed class McpSettingsView
             ("deletion", T("Move meetings to trash", "Перемещать встречи в корзину")),
             ("live", T("Read live speech", "Читать живую расшифровку")),
             ("imports", T("Import locally selected recordings", "Импортировать выбранные на компьютере записи")),
+            ("history", T("Read processing and command history", "Читать историю обработки и команд")),
             ("navigation", T("Control playback, open pages and request quit", "Управлять плеером, открывать разделы и запрашивать выход")),
             ("recording", T("Control recording", "Управлять записью")),
             ("meetings", T("Edit meetings", "Редактировать встречи")),
