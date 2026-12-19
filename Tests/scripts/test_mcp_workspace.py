@@ -15,14 +15,28 @@ apply_cleanup get_cleanup_report list_processing_operations cancel_job
 """.split())
 
 
+def action_parameters(actions, mac):
+    fields = json.loads(re.search(r'\b[Ff]ields = (\[.*?\])', actions)[1])
+    if mac:
+        actions = actions.replace('["enabled"] + fields.dropFirst(3)', json.dumps(["enabled", *fields[3:]]))
+        actions = actions.replace('optional: fields)', 'optional: ' + json.dumps(fields) + ')')
+        pattern = r'Command\(name: "(\w+)", description: .*?, required: (\[.*?\]), optional: (\[.*?\])\)'
+    else:
+        actions = actions.replace('Fields[2..])', json.dumps(fields[2:]) + ')').replace(', Fields)', ', ' + json.dumps(fields) + ')')
+        pattern = r'\["(\w+)"\] = new\(".*?",\s*(\[.*?\]), (\[.*?\])(?:, (?:true|false))?\)'
+    commands = {key: (json.loads(req), json.loads(opt)) for key, req, opt in re.findall(pattern, actions)}
+    count = actions.count('Command(name: "') if mac else actions.count('"] = new("')
+    if len(commands) != count:
+        raise ValueError(f"Parsed {len(commands)} of {count} actions")
+    return commands
+
+
 def registry(mac):
     actions = (MAC / "MCPActions.swift" if mac else WIN / "McpActions.cs").read_text()
     workspace = (MAC / "MCPWorkspace.swift" if mac else WIN / "McpWorkspace.cs").read_text()
     scopes = dict(re.findall(r'^        "(\w+)": "(\w+)"' if mac else
                              r'^        \["(\w+)"\] = "(\w+)"', workspace, re.M))
-    pattern = (r'Command\(name: "(\w+)", description: .*?, required: (\[.*?\]), optional: (\[.*?\])\)'
-               if mac else r'\["(\w+)"\] = new\(".*?", (\[.*?\]), (\[.*?\])(?:, false)?\)')
-    commands = {key: (json.loads(req), json.loads(opt)) for key, req, opt in re.findall(pattern, actions)}
+    commands = action_parameters(actions, mac)
     for key in ["get_capabilities", "get_app_status", "get_recording_status", "list_jobs", "get_job"]:
         scopes[key] = "base"
     scopes["test_webhook_draft"] = "allow_event_changes"
@@ -38,6 +52,11 @@ def table():
 
 
 class WorkspaceContract(unittest.TestCase):
+    def test_action_parameters(self):
+        mac = action_parameters((MAC / "MCPActions.swift").read_text(), True)
+        win = action_parameters((WIN / "McpActions.cs").read_text(), False)
+        self.assertEqual({k: v for k, v in mac.items() if k not in MAC_ONLY}, win)
+
     def test_platforms(self):
         mac, win = registry(True), registry(False)
         self.assertEqual(mac.keys() - win.keys(), MAC_ONLY)

@@ -3,6 +3,19 @@ import Foundation
 enum MCPStatus {
     static let names: Set<String> = ["get_capabilities", "get_app_status", "get_recording_status", "list_jobs", "get_job"]
 
+    @MainActor static func automation(_ phase: AutoRecordController.Phase, enabled: Bool,
+                                      notice: AutoRecordController.Notice?) -> String {
+        if case .recording = phase { return "recording" }
+        guard enabled else { return "disabled" }
+        if case .microphoneAccess? = notice { return "microphone_access" }
+        switch phase {
+        case .watching: return "watching"
+        case .recording: return "recording"
+        case .standingDown: return "waiting_for_call_end"
+        case .backingOff: return "retrying"
+        }
+    }
+
     @MainActor static func call(_ name: String, _ args: MCPArguments, _ runtime: MCPLibrary.Runtime, grants: Set<String> = []) throws -> MCPJSON {
         try runtime.check()
         if name == "get_capabilities" {

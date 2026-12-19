@@ -4,11 +4,20 @@ using Verbemo.App.MCP;
 using Verbemo.Core.Configuration;
 using Verbemo.Core.MCP;
 using Xunit;
+using Verbemo.Core.Recording;
 
 namespace Verbemo.Live.Tests;
 
 public sealed class McpActionsTests
 {
+    [Theory]
+    [InlineData(AutoRecordPhase.StandingDown, true, false, "waiting_for_call_end")]
+    [InlineData(AutoRecordPhase.BackingOff, true, false, "retrying")]
+    [InlineData(AutoRecordPhase.Watching, true, true, "monitor_failed")]
+    [InlineData(AutoRecordPhase.Watching, false, false, "disabled")]
+    public void Automation_reports_only_safe_codes(AutoRecordPhase phase, bool enabled, bool failed, string state)
+        => Assert.Equal(state, McpStatus.Automation(phase, enabled, failed));
+
     [Fact]
     public async Task Journal_reserves_before_dispatch_and_never_replays_after_restart()
     {

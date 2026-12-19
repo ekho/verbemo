@@ -570,7 +570,9 @@ final class AppController {
             guard let self else { return [:] }
             var fields: [String: MCPJSON] = [
                 "auto_record_enabled": .bool(autoRecord.enabled),
-                "auto_record_warning": .bool(autoRecord.notice != nil)
+                "auto_record_warning": .bool(autoRecord.notice != nil),
+                "auto_record_state": .string(MCPStatus.automation(autoRecord.phase, enabled: autoRecord.enabled,
+                                                                 notice: autoRecord.notice))
             ]
             if let session {
                 fields["trigger"] = .string(session.trigger.rawValue)

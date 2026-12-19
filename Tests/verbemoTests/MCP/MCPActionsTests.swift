@@ -8,6 +8,13 @@ import Testing
         return try await MCPActions.call(command, .init(values: values))
     }
 
+    @Test func automationStatusDoesNotIncludeCallDetails() {
+        #expect(MCPStatus.automation(.watching, enabled: false, notice: nil) == "disabled")
+        #expect(MCPStatus.automation(.watching, enabled: true, notice: .microphoneAccess) == "microphone_access")
+        #expect(MCPStatus.automation(.standingDown(.backstop("private")), enabled: true, notice: nil) == "waiting_for_call_end")
+        #expect(MCPStatus.automation(.backingOff(until: .now), enabled: true, notice: nil) == "retrying")
+    }
+
     @Test func persistedReceiptDoesNotReplayOrPersistSecrets() async throws {
         let home = Home.current
         let key = UUID().uuidString

@@ -82,6 +82,7 @@ internal sealed class McpWorkspace(VerbemoRuntime app)
         var state = app.State;
         result["auto_record_enabled"] = app.Settings.AutoRecord.Enabled;
         result["auto_record_warning"] = app.AutoRecordWarning != null;
+        result["auto_record_state"] = McpStatus.Automation(app.AutoRecord.Phase, app.AutoRecord.Enabled, app.AutoRecordWarning != null);
         if (!state.IsRecording) return;
         result["started_at"] = state.StartedAt?.ToString("O");
         result["trigger"] = state.Trigger?.ToString() == "Manual" ? "manual" : "mic-activity";

@@ -1,11 +1,23 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Verbemo.Core.MCP;
+using Verbemo.Core.Recording;
 
 namespace Verbemo.App.MCP;
 
 internal static class McpStatus
 {
+    internal static string Automation(AutoRecordPhase phase, bool enabled, bool monitorFailed) => phase switch
+    {
+        AutoRecordPhase.Recording => "recording",
+        _ when !enabled => "disabled",
+        _ when monitorFailed => "monitor_failed",
+        AutoRecordPhase.StandingDown => "waiting_for_call_end",
+        AutoRecordPhase.BackingOff => "retrying",
+        AutoRecordPhase.Watching => "watching",
+        _ => "unknown"
+    };
+
     internal static bool Supports(string name) => name is "get_capabilities" or "get_app_status" or "get_recording_status" or "list_jobs" or "get_job";
 
     internal static JsonObject Call(string name, McpArguments args, McpLibrary.Runtime runtime, bool allowChanges, bool setup, string[] grants)
