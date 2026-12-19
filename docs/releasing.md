@@ -179,11 +179,12 @@ signing requirements above remain mandatory for `distribution=signed`. Missing
 credentials stop that build; only explicit previews accept ad-hoc/self-signed macOS and unsigned Windows receipts.
 
 The version commit uses `GITHUB_TOKEN`, whose push does not start another CI
-run. The release workflow therefore tests the exact version commit itself,
-including a complete Swift test report, script/workflow tests, landing checks
-and the product-independence guard. PR CI also tests the version tooling.
-PR CI builds both unsigned platform packages and validates their receipts,
-source identity and file hashes together without publishing.
+run. Automatic previews [verify PR evidence or run CI](ci.md#release-gate)
+before preparing the version. A metadata-only version commit directly on
+that validated source can reuse the tests. Both builds, signing, installer
+metadata and artifact validation still run. Manual releases and mismatched
+sources keep the full release suites. PR CI validates both unsigned packages
+together when both platforms are selected.
 Use Conventional Commit messages in the final history: with squash merges,
 make the PR title the intended final commit message.
 
