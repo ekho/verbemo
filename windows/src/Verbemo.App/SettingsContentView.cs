@@ -63,7 +63,9 @@ internal sealed class SettingsContentView
     private void Changed(object? sender,EventArgs e) => form.View.Dispatcher.InvokeAsync(RefreshProblems);
     private void RefreshProblems() { mcp.Refresh(); foreach(var label in problemLabels) label.Text = string.Join(Environment.NewLine,runtime.ConfigProblems.Select(p => p.Explanation)); }
     public void Detach() { runtime.SettingsChanged -= Changed; runtime.Mcp.Changed -= Changed; form.Detach(); models.Detach(); foreach (var editor in advanced) editor.Detach(); }
-    private static ApplicationDestination Destination(string path) => path switch
+    internal bool ChooseRecordingsFolder(Func<bool> authorized) => form.ChooseRecordingsFolder(authorized);
+
+    internal static ApplicationDestination Destination(string path) => path switch
     {
         "mcp.enabled" or "mcp.port" or "mcp.allow_event_changes" => ApplicationDestination.Mcp,
         "recordings_dir" or "keep_audio" => ApplicationDestination.Storage,

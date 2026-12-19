@@ -818,7 +818,9 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
 
     private let folderDetail = SetupLayout.detail("", lines: 2)
 
-    @objc private func chooseFolder() {
+    @objc private func chooseFolder() { _ = chooseRecordingsFolder { true } }
+
+    func chooseRecordingsFolder(authorized: () -> Bool) -> Bool {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -826,11 +828,11 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
         panel.allowsMultipleSelection = false
         panel.directoryURL = Config.resolveRoot(cliOverride: nil)
         panel.prompt = localised("Use folder", "Выбрать папку")
-        guard panel.runModal() == .OK, let chosen = panel.url else { return }
+        guard panel.runModal() == .OK, let chosen = panel.url, authorized() else { return false }
 
         // Store it the way a person would write it: a path under the home
         // directory stays readable, and stays right if the account is renamed.
-        Config.update(path: ["recordings_dir"], value: Home.current.abbreviating(chosen.path))
+        guard Config.update(path: ["recordings_dir"], value: Home.current.abbreviating(chosen.path)) else { return false }
         // Taken up at once when nothing is recording; a recording running now
         // finishes in the folder it started in, and that is worth saying
         // before somebody goes looking for it in the new one.
@@ -840,6 +842,7 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
                 "Идущая запись останется в старой папке, следующая ляжет сюда.")
             : Self.folderAdvice
         refresh()
+        return true
     }
 
     /// The one checkbox in a window of switches, and the only row whose words
@@ -1326,6 +1329,14 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
                 : localised("couldn't disable start at login: ", "не удалось отключить запуск при входе: ")) + error.localizedDescription
         }
         refresh()
+    }
+
+    func requestAccessCheck(_ operation: String) async {
+        switch operation {
+        case "microphone": await askMicrophone()
+        case "calendar_permission": await askCalendar()
+        default: startService { [weak self] in await self?.testSystemAudio() }
+        }
     }
 
     private func askMicrophone() async {
@@ -2126,6 +2137,16 @@ final class SetupForm: NSObject, NSTextFieldDelegate {
             entry.note.isHidden = entry.note.stringValue.isEmpty
         }
     }
+    func downloading(_ model: ModelStorage.Model) -> Bool {
+        switch model.kind {
+        case .parakeet: parakeetDownload != nil
+        case .whisper: whisperDownloadTask != nil
+        case .gigaAM: gigaAMDownloadTask != nil
+        case .nemotron: !nemotronDownloads.isEmpty
+        case .diarization: diarizationDownloads[model.diarizationModel ?? .community1] != nil
+        }
+    }
+
     func changeModelDownload(_ model: ModelStorage.Model, cancel: Bool) throws {
         if !cancel {
             let button = modelFilesControl(for: model).button

@@ -7,6 +7,21 @@ namespace Verbemo.Live.Tests;
 public sealed class SessionDeletionTests
 {
     [Fact]
+    public void Stale_ticket_cannot_undo_a_later_deletion_of_the_same_meeting()
+    {
+        using var controller = new SessionDeletionController(_ => new Release(() => { }), _ => { },
+            token => Task.Delay(Timeout.Infinite, token));
+        var first = controller.ScheduleTracked("one");
+        Assert.NotNull(first);
+        Assert.True(controller.TryUndo("one", first));
+        var next = controller.ScheduleTracked("one");
+        Assert.NotNull(next);
+        Assert.False(controller.TryUndo("one", first));
+        Assert.True(controller.IsPending("one"));
+        Assert.True(controller.TryUndo("one", next));
+    }
+
+    [Fact]
     public async Task Undo_and_shutdown_cancel_before_recycle_and_release_reservation()
     {
         var released = 0;

@@ -38,6 +38,13 @@ import Foundation
         "list_processing_operations": "processing",
         "cancel_job": "processing",
         "check_provider": "secrets",
+        "preview_batch_deletion": "deletion",
+        "list_job_history": "history",
+        "get_job_history": "history",
+        "request_setting_edit": "settings",
+        "list_library_view": "navigation",
+        "get_playback": "navigation",
+        "request_meeting_action": "navigation",
         "open_app_view": "navigation",
         "start_calendar_recording": "recording",
         "start_recording": "recording",
@@ -77,15 +84,41 @@ import Foundation
     }
     var settingsRevision: (id: String, config: [String: MCPJSON])?
     var media: (id: String, expires: ContinuousClock.Instant, files: [Input], config: [String: MCPJSON])?
+    var liveCursor: (token: String, meeting: String, offset: Int, digest: String)?
+    var importSources: Set<URL> = []
     var importJob: (id: UUID, result: MCPJSON)?
+    struct Candidate: Equatable, Sendable {
+        let id: String
+        let relative: String
+        let revision: String
+    }
+    struct Batch {
+        let id = UUID().uuidString
+        let expires = ContinuousClock.now.advanced(by: .seconds(300))
+        let items: [Candidate]
+        let config: [String: MCPJSON]
+    }
+    var batch: Batch?
+    var undo: [String: (until: ContinuousClock.Instant, items: [(String, UUID)])] = [:]
     var preview: Preview?
     var calendarChoices: [String: CalendarWatcher.Meeting] = [:]
     var merge: (id: String, expires: ContinuousClock.Instant, plan: RecordingMerge.Plan)?
     var cleanup: (id: String, expires: ContinuousClock.Instant, plan: RecordingCleanupController.Selection)?
+    private var journalRoot: URL?
+    private var history: MCPJournal?
+    func journal(_ root: URL) -> MCPJournal {
+        if let history, journalRoot == root { return history }
+        let next = MCPJournal(home: .current, root: root)
+        journalRoot = root
+        history = next
+        return next
+    }
     var pendingQuit: UUID?
     func invalidate() {
+        liveCursor = nil
         pendingQuit = nil
         settingsRevision = nil
+        batch = nil
         preview = nil
         media = nil
         calendarChoices.removeAll()

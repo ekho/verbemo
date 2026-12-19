@@ -19,26 +19,33 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
         ["describe_settings"] = new("List supported setting keys, value kinds, choices and restart requirements.", [], [], false),
         ["validate_settings"] = new("Validate a setting without writing. Pass a string, comma-separated list or true/false as text.", ["key", "value"], [], false),
         ["update_settings"] = new("Apply one validated setting after user confirmation. Never changes MCP access or secret paths.", ["key", "value", "confirm"], ["settings_revision"]),
-        ["set_provider_secret"] = new("Set or rotate a write-only provider key. Provider: openai, anthropic, assemblyai, elevenlabs.", ["provider", "secret", "confirm"], []),
+        ["set_provider_secret"] = new("Set or rotate a write-only provider key. Provider: openai, anthropic, assemblyai, elevenlabs or openai-compatible (separate slot).", ["provider", "secret", "confirm"], []),
         ["list_models"] = new("List available model files and their installed state.", [], [], false),
         ["preview_deletion"] = new("Review an idle meeting before moving it to trash. A before-delete hook may send data.", ["meeting_id", "revision"], [], false),
-        ["delete_meetings"] = new("Move the previewed meeting to trash after the undo window. Requires explicit approval.", ["preview_id", "confirm"], []),
+        ["delete_meetings"] = new("Schedule the selected meeting or batch after approval. Use the returned deletion_id to undo the whole selection.", ["preview_id", "confirm"], []),
         ["undo_deletion"] = new("Cancel a scheduled deletion within the undo window.", ["deletion_id"], []),
         ["preview_processing"] = new("Preview finish, summary, retranscribe or fragment (start_ms, end_ms) before processing. Optional one-time engine for retranscribe. Review possible cloud uploads.", ["meeting_id", "revision", "operation"], ["start_ms", "end_ms", "engine"], false),
-        ["read_live_transcript"] = new("Read a page of provisional speech for the active meeting. Re-read provisional rows because they may change.", ["meeting_id"], ["offset", "limit"], false),
+        ["read_live_transcript"] = new("Read a page of provisional speech for the active meeting. Pass next_cursor to continue. On gap, replace cached rows with the new page.", ["meeting_id"], ["offset", "limit", "cursor"], false),
         ["preview_import"] = new("Ask the local user to select media files. Only selected names are disclosed. Processing may use cloud providers.", [], []),
         ["start_import"] = new("Import the locally selected files only after explicit user approval.", ["preview_id", "confirm"], []),
         ["get_import"] = new("Read the last import result for this session.", ["job_id"], [], false),
         ["cancel_import"] = new("Cancel the active import started via MCP.", ["job_id", "confirm"], []),
         ["get_app_info"] = new("Get version and project, support and license links.", [], [], false),
         ["check_for_updates"] = new("Open the native update check with user approval.", ["confirm"], []),
-        ["request_local_action"] = new("Request setup, audio_test, microphone, login_items, config_folder, mcp, storage, recording_folder or quit. Quit requires local approval while idle.", ["operation", "confirm"], []),
-        ["control_playback"] = new("Control the selected meeting: play, seek, pause, stop, speed or volume. Use start_ms for seek, value string for speed or volume 0 to 1.", ["meeting_id", "operation"], ["start_ms", "value"]),
+        ["request_local_action"] = new("Request setup, finish_setup (local approval, settings and recording), audio_test, microphone, login_items, config_folder, mcp, storage, recording_folder or quit. Quit requires local approval while idle.", ["operation", "confirm"], []),
+        ["control_playback"] = new("Control the selected meeting: play, play_from, seek, pause, stop, speed or volume. Use start_ms for play_from or seek, value string for speed or volume 0 to 1.", ["meeting_id", "operation"], ["start_ms", "value"]),
         ["download_model"] = new("Start downloading a model from list_models after confirmation.", ["model_id", "confirm"], []),
         ["cancel_model_download"] = new("Cancel a model download.", ["model_id", "confirm"], []),
         ["delete_model"] = new("Request deletion of an unused model. May require local approval and change transcription preferences.", ["model_id", "confirm"], []),
         ["assign_speaker"] = new("Set a speaker name or participant_id on the current version. Omit both to unlink.", ["meeting_id", "revision", "version_id", "speaker_id", "confirm"], ["name", "participant_id"]),
         ["check_provider"] = new("Check a supplied key at the official API for openai, anthropic, assemblyai or elevenlabs. Sends the key over HTTPS without saving it.", ["provider", "secret", "confirm"], []),
+        ["preview_batch_deletion"] = new("Review 1–100 distinct idle meeting IDs. Before deletion handlers may transmit data. Pass the approved preview to delete_meetings.", ["meeting_ids"], [], false),
+        ["list_job_history"] = new("List durable native jobs and MCP dispatch receipts for this library, most recently updated first.", [], ["offset", "limit"], false),
+        ["get_job_history"] = new("Read a receipt by job_id or the UUID sent as idempotency_key. A returned command may have queued separate native work.", ["job_id"], [], false),
+        ["request_setting_edit"] = new("Open the native editor for a schema key. recordings_dir uses the local picker. No supplied path, endpoint, credential or permission is accepted.", ["key", "confirm"], []),
+        ["list_library_view"] = new("Return meeting IDs selected by the native view filters all, processing or attention, without changing the open view.", ["view"], ["offset", "limit"], false),
+        ["get_playback"] = new("Inspect the open player for a meeting, including position, speed and volume.", ["meeting_id"], [], false),
+        ["request_meeting_action"] = new("Ask locally to open folder, copy_transcript or copy_summary for the currently selected meeting. Format text or markdown.", ["meeting_id", "operation", "confirm"], ["format"]),
         ["open_app_view"] = new("Open a local page: allMeetings, processing, attention, general, recording, eventActions, transcription, summary, storage, mcp or about.", ["view"], ["meeting_id"]),
         ["start_recording"] = new("Start manual recording after explicit consent.", ["confirm"], ["title"]),
         ["change_recording"] = new("Pause, resume, rename or stop the active meeting by ID.", ["meeting_id", "operation", "confirm"], ["title"]),
@@ -132,7 +139,27 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
         return item;
     }
 
+    internal McpJournal Journal { get; } = new(Path.GetDirectoryName(store.ConfigPath)!);
+
     internal async Task<JsonObject> Call(string name, JsonObject values, CancellationToken token, McpLibrary.Runtime? runtime = null)
+    {
+        var command = Commands[name];
+        if (!command.Writes || Workspace == null) return await Execute(name, values, token, runtime).ConfigureAwait(false);
+        var settings = McpController.ReadConfiguration(store).Settings;
+        var allowed = McpWorkspace.Scopes.TryGetValue(name, out var scope)
+            ? Workspace.Grants.ContainsKey(scope) : settings.Mcp.AllowEventChanges;
+        if (!allowed) throw new McpFailure("permission_denied");
+        token.ThrowIfCancellationRequested();
+        var clean = values.DeepClone().AsObject();
+        clean.Remove("idempotency_key");
+        new McpArguments(clean).Keys(command.Required.Concat(command.Optional));
+        if (!command.Required.All(clean.ContainsKey) || (command.Required.Contains("confirm") &&
+            !(clean["confirm"] is JsonValue consent && consent.TryGetValue<bool>(out var yes) && yes))) throw Invalid();
+        return await Journal.Run(runtime?.Root ?? settings.RecordingsDirectory, name, new McpArguments(values),
+            () => Execute(name, clean, token, runtime)).ConfigureAwait(false);
+    }
+
+    private async Task<JsonObject> Execute(string name, JsonObject values, CancellationToken token, McpLibrary.Runtime? runtime)
     {
         var command = Commands[name];
         var config = McpController.ReadConfiguration(store);
@@ -143,6 +170,8 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
             new McpArguments(values).Keys(command.Required.Concat(command.Optional));
             if (!command.Required.All(values.ContainsKey) || (command.Required.Contains("confirm") &&
                 !(values["confirm"] is JsonValue consent && consent.TryGetValue<bool>(out var yes) && yes))) throw Invalid();
+            if (name is "list_job_history" or "get_job_history")
+                return Journal.History(runtime.Root, new McpArguments(values));
             return await Workspace.Call(name, values, runtime, token).ConfigureAwait(false);
         }
         if (command.Writes && !settings.Mcp.AllowEventChanges) throw new McpFailure("permission_denied");
@@ -154,7 +183,11 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
         {
             var status = McpStatus.Call(name, args, runtime ?? throw new McpFailure("data_unreadable"), settings.Mcp.AllowEventChanges,
                 File.Exists(Path.Combine(Path.GetDirectoryName(store.ConfigPath)!, "setup.json")), Workspace?.Grants.Keys.Order().ToArray() ?? []);
-            if (name is "get_app_status" or "get_recording_status") Workspace?.Diagnostics(status);
+            if (name is "get_app_status" or "get_recording_status")
+            {
+                Workspace?.Diagnostics(status);
+                status["history_write_failed"] = Journal.Unavailable;
+            }
             return status;
         }
         Guid Id(string key) => Guid.TryParse(args.String(key), out var id) ? id : throw Invalid();

@@ -180,6 +180,31 @@ import enum MCP.Version
         let undo = try await invoke("undo_deletion", ["deletion_id": try #require(deletion["structuredContent"]?["deletion_id"])])
         #expect(undo["structuredContent"]?["ok"] == .bool(true))
         #expect(try await invoke("delete_meetings", args)["isError"] == .bool(true))
+        try FileManager.default.copyItem(at: root.appendingPathComponent("meeting"), to: root.appendingPathComponent("another"))
+        let second = MCPJSON.string(MCPContract.meetingID(root: root, relative: "another"))
+        let selection: [String: MCPJSON] = ["meeting_ids": .array([id, second])]
+        let expired = try await invoke("preview_batch_deletion", selection)
+        let meta = root.appendingPathComponent("another/meta.json")
+        try Data(#"{"title":"Updated meeting","started":"2026-10-28T08:00:00Z"}"#.utf8).write(to: meta, options: .atomic)
+        let oldPreview = try #require(expired["structuredContent"]?["preview_id"])
+        #expect(try await invoke("delete_meetings", ["preview_id": oldPreview, "confirm": .bool(true)])["isError"] == .bool(true))
+        let batch = try await invoke("preview_batch_deletion", selection)
+        let key = MCPJSON.string(UUID().uuidString)
+        let request: [String: MCPJSON] = ["preview_id": try #require(batch["structuredContent"]?["preview_id"]),
+            "confirm": .bool(true), "idempotency_key": key]
+        let reply = try await invoke("delete_meetings", request)
+        let group = try #require(reply["structuredContent"]?["deletion_id"])
+        #expect(reply["structuredContent"]?["items"]?.array?.count == 2)
+        let duplicate = try await invoke("delete_meetings", request)
+        #expect(duplicate["structuredContent"]?["duplicate"] == .bool(true))
+        let restored = try await invoke("undo_deletion", ["deletion_id": group])
+        #expect(restored["structuredContent"]?["items"]?.array?.compactMap { $0["state"]?.string } == ["undone", "undone"])
+        try grant("deletion", false)
+        #expect(try await invoke("delete_meetings", request)["isError"] == .bool(true))
+        #expect(try await invoke("get_job_history", ["job_id": key])["isError"] == .bool(true))
+        try grant("history")
+        let receipt = try await invoke("get_job_history", ["job_id": key])
+        #expect(receipt["structuredContent"]?["references"]?["deletion_id"] == group)
         await controller.stop()
     }
 

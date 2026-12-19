@@ -4,11 +4,45 @@ using Verbemo.App.MCP;
 using Verbemo.Core.Configuration;
 using Verbemo.Core.MCP;
 using Xunit;
+using Verbemo.Core.Recording;
 
 namespace Verbemo.Live.Tests;
 
 public sealed class McpActionsTests
 {
+    [Theory]
+    [InlineData(AutoRecordPhase.StandingDown, true, false, "waiting_for_call_end")]
+    [InlineData(AutoRecordPhase.BackingOff, true, false, "retrying")]
+    [InlineData(AutoRecordPhase.Watching, true, true, "monitor_failed")]
+    [InlineData(AutoRecordPhase.Watching, false, false, "disabled")]
+    public void Automation_reports_only_safe_codes(AutoRecordPhase phase, bool enabled, bool failed, string state)
+        => Assert.Equal(state, McpStatus.Automation(phase, enabled, failed));
+
+    [Fact]
+    public async Task Journal_reserves_before_dispatch_and_never_replays_after_restart()
+    {
+        var home = Directory.CreateTempSubdirectory();
+        try
+        {
+            var journal = new McpJournal(home.FullName);
+            var key = Guid.NewGuid().ToString();
+            var args = new McpArguments(new JsonObject { ["secret"] = "private-marker", ["idempotency_key"] = key });
+            var gate = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var first = journal.Run(home.FullName, "set_provider_secret", args, () => gate.Task);
+            var busy = await journal.Run(home.FullName, "set_provider_secret", args, () => throw new InvalidOperationException());
+            Assert.Equal("running", busy["receipt"]!["state"]!.GetValue<string>());
+            gate.SetResult(new JsonObject { ["configured"] = true, ["private"] = "private-marker" });
+            await first;
+            var reopened = new McpJournal(home.FullName);
+            var repeated = await reopened.Run(home.FullName, "set_provider_secret", args, () => throw new InvalidOperationException());
+            Assert.True(repeated["duplicate"]!.GetValue<bool>());
+            Assert.Equal("returned", repeated["receipt"]!["state"]!.GetValue<string>());
+            var file = Assert.Single(home.GetFiles("*.json", SearchOption.AllDirectories));
+            Assert.DoesNotContain("private-marker", await File.ReadAllTextAsync(file.FullName));
+        }
+        finally { home.Delete(true); }
+    }
+
     [Fact]
     public async Task Probe_rejects_external_destinations_and_header_injection_before_network()
     {

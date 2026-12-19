@@ -303,6 +303,14 @@ internal sealed class MeetingPlayer : Border, IDisposable
         for (int i = 0; i < players.Count; i++) players[i].Clock = (MediaClock)clock.Children[i];
     }
 
+    internal System.Text.Json.Nodes.JsonObject McpState(string root, string id)
+    {
+        if (directory == null || clock == null || Verbemo.Core.MCP.McpContract.MeetingId(root, System.IO.Path.GetFileName(directory)) != id)
+            throw new Verbemo.Core.MCP.McpFailure("artifact_not_ready");
+        return new() { ["position_ms"] = Math.Round(position.Value * 1000), ["duration_ms"] = Math.Round(position.Maximum * 1000),
+            ["playing"] = playing, ["speed"] = playbackSpeed, ["volume"] = playbackVolume };
+    }
+
     internal void Control(string root, string id, Verbemo.Core.MCP.McpArguments args)
     {
         var invalid = new Verbemo.Core.MCP.McpFailure("invalid_params");
@@ -313,7 +321,11 @@ internal sealed class MeetingPlayer : Border, IDisposable
             case "play": if (!playing) Toggle(); break;
             case "pause": Pause(); break;
             case "stop": Seek(StartSeconds, false); break;
-            case "seek": Seek((args.Integer("start_ms", null, 0, int.MaxValue) ?? throw invalid) / 1000d, playing); break;
+            case "seek" or "play_from":
+                var seconds = (args.Integer("start_ms", null, 0, int.MaxValue) ?? throw invalid) / 1000d;
+                if (seconds > position.Maximum) throw invalid;
+                Seek(seconds, args.String("operation") == "play_from" || playing);
+                break;
             case "speed":
                 if (!double.TryParse(args.String("value"), System.Globalization.CultureInfo.InvariantCulture, out var rate)) throw invalid;
                 speed.SelectedItem = speed.Items.Cast<ComboBoxItem>().FirstOrDefault(i => (double)i.Tag == rate) ?? throw invalid;

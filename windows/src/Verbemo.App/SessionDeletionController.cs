@@ -4,7 +4,7 @@ namespace Verbemo.App;
 internal sealed class SessionDeletionController(Func<string, IDisposable?> reserve, Action<string> recycle,
     Func<CancellationToken, Task>? delay = null, Func<string, Task>? beforeRecycle = null) : IDisposable
 {
-    private sealed record Pending(IDisposable Reservation, CancellationTokenSource Cancellation);
+    private sealed record Pending(Guid Id, IDisposable Reservation, CancellationTokenSource Cancellation);
     private readonly Dictionary<string, Pending> pending = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Task> work = [];
     private readonly Lock gate = new();
@@ -14,27 +14,32 @@ internal sealed class SessionDeletionController(Func<string, IDisposable?> reser
     public Task WhenIdle { get { lock(gate) return Task.WhenAll(work.ToArray()); } }
     public bool IsPending(string directory) { lock(gate) return pending.ContainsKey(directory); }
 
-    public void Schedule(string directory)
+    public void Schedule(string directory) => ScheduleTracked(directory);
+
+    internal Guid? ScheduleTracked(string directory)
     {
+        var id = Guid.NewGuid();
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (pending.ContainsKey(directory)) return;
+            if (pending.ContainsKey(directory)) return null;
             var reservation = reserve(directory) ?? throw new InvalidOperationException("This meeting is being processed.");
-            var entry = new Pending(reservation, new CancellationTokenSource());
+            var entry = new Pending(id, reservation, new CancellationTokenSource());
             pending.Add(directory, entry);
             work.Add(CompleteAsync(directory, entry));
         }
         Changed?.Invoke(this, EventArgs.Empty);
+        return id;
     }
 
     public void Undo(string directory) => TryUndo(directory);
 
-    internal bool TryUndo(string directory)
+    internal bool TryUndo(string directory, Guid? id = null)
     {
         lock(gate)
         {
-            if (!pending.Remove(directory, out var entry)) return false;
+            if (!pending.TryGetValue(directory, out var entry) || id != null && id != entry.Id) return false;
+            pending.Remove(directory);
             entry.Cancellation.Cancel();
             entry.Reservation.Dispose();
         }
