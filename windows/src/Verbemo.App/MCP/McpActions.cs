@@ -7,13 +7,21 @@ using Verbemo.Core.MCP;
 namespace Verbemo.App.MCP;
 
 internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, WebhookQueue queue,
-    Action<Action<AppSettings>> update)
+    Action<Action<AppSettings>> update, Func<string,bool>? deleting = null, Action<Guid>? wake = null)
 {
+    private readonly McpArchive archive = new(store, deleting ?? (_ => false), wake);
+    internal void ResetPreview() => archive.Reset();
     internal record Command(string Description, string[] Required, string[] Optional, bool Writes = true);
-    private static readonly string[] Fields = ["name","events","enabled","script","url","auth","field","secret","sections"];
+    private static readonly string[] Fields = ["name","events","enabled","script","url","auth","field","secret","sections","backfill_rate"];
     internal static readonly Dictionary<string,Command> Commands = new()
     {
+        ["preview_event_backfill"] = new("Preview existing recordings for an enabled handler. Period day, week (default), month, quarter, all or ISO timestamp. No data sent. Review counts and destination with user.", ["handler_id"], ["period", "repeat_sent", "exclude_meeting_ids", "offset", "limit"], false),
+        ["start_event_backfill"] = new("Only after explicit user approval of preview, pass its single-use preview_id and confirm=true within five minutes.", ["preview_id", "confirm"], [], true),
+        ["list_event_backfills"] = new("List archive runs and counts by state.", [], ["handler_id"], false),
+        ["get_event_backfill"] = new("List deliveries in an archive run.", ["run_id"], ["limit", "offset"], false),
+        ["change_event_backfill"] = new("Explicitly confirm pause, resume, cancel, retry_failed, retry (delivery_id) or redirect (remaining events to changed recipient).", ["run_id", "operation", "confirm"], ["delivery_id"], true),
         ["list_event_actions"] = new("List scripts and webhooks without credentials or URLs.", [], [], false),
+        ["update_event_settings"] = new("Set exactly one of timeout_seconds (1–600) or retention_days (1–365, expires old deliveries immediately).", [], ["timeout_seconds","retention_days"]),
         ["create_event_action"] = new("Create script (absolute script path) or webhook (url, auth none/header/basic, field header or username, write-only secret, sections). Disabled by default.",
             ["kind","name","events"], Fields[2..]),
         ["update_event_action"] = new("Patch a handler. Omit secret to keep it on unchanged destination and auth. Supply secret to rotate.", ["handler_id"], Fields),
@@ -26,7 +34,7 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
     internal static JsonObject Project(EventActionSettings item)
     {
         var result = new JsonObject { ["handler_id"] = item.Id.ToString(), ["name"] = item.Name,
-            ["enabled"] = item.Enabled, ["events"] = JsonSerializer.SerializeToNode(item.Events),
+            ["backfill_rate"] = item.BackfillRate, ["enabled"] = item.Enabled, ["events"] = JsonSerializer.SerializeToNode(item.Events),
             ["kind"] = item.Webhook is null ? "script" : "webhook" };
         if (item.Webhook is { } hook)
         {
@@ -43,6 +51,8 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
     {
         var args = new McpArguments(values);
         var item = previous ?? new EventActionSettings { Enabled = false };
+        if (args.Integer("backfill_rate", null, 0, 10) is long rate)
+            item.BackfillRate = rate is 0 or 1 or 5 or 10 ? (int)rate : throw Invalid();
         item.Name = (args.String("name") ?? item.Name).Trim();
         if (args.Strings("events") is { } events) item.Events = [..events];
         if (values.ContainsKey("enabled"))
@@ -52,7 +62,7 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
                 or "audio.saved" or "transcript.ready" or "speakers.ready" or "processing.failed"))) throw Invalid();
         if (args.Choice("kind", ["script","webhook"], item.Webhook is null ? "script" : "webhook") == "script")
         {
-            args.Keys(["handler_id","kind","name","events","enabled","script"]);
+            args.Keys(["handler_id","kind","name","events","enabled","script","backfill_rate"]);
             item.Script = args.String("script") ?? item.Script;
             if (!Path.IsPathFullyQualified(item.Script) || item.Script[1] != ':' || item.Script.Contains('\0')) throw Invalid();
             return item;
@@ -98,14 +108,23 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
         if (!command.Required.All(values.ContainsKey)) throw Invalid();
         Guid Id(string key) => Guid.TryParse(args.String(key), out var id) ? id : throw Invalid();
         Guid? handler = values.ContainsKey("handler_id") ? Id("handler_id") : null;
+        if (name.Contains("event_backfill", StringComparison.Ordinal))
+            return await archive.Call(name, values, settings, token).ConfigureAwait(false);
         switch (name)
         {
+            case "update_event_settings":
+                if (values.Count != 1) throw Invalid();
+                if (args.Integer("timeout_seconds", null, 1, 600) is long seconds)
+                    update(next => next.EventActionTimeoutSeconds = (int)seconds);
+                else if (args.Integer("retention_days", null, 1, 365) is long days)
+                    queue.Retention = (int)days;
+                return new() { ["ok"] = true };
             case "list_webhook_deliveries":
                 var state = args.Choice("state", ["waiting","delivered","failed","cancelled"]);
                 var rows = queue.History().Where(r => (handler == null || handler == r.Handler) && (state == null || state == r.State)).ToArray();
                 var items = rows.Skip((int)args.Integer("offset",0,0,int.MaxValue)!.Value).Take((int)args.Integer("limit",20,1,100)!.Value)
                     .Select(r => new { delivery_id = r.Id, handler_id = r.Handler, @event = r.Event, state = r.State,
-                        running = queue.IsActive(r.Id), attempts = r.Attempts, created = r.Created, result = r.Result });
+                        running = queue.IsActive(r.Id), attempts = r.Attempts, created = r.Created, next_attempt = r.State == "waiting" && !queue.IsActive(r.Id) ? r.Next : (DateTimeOffset?)null, result = r.Result });
                 return new() { ["total"] = rows.Length, ["items"] = JsonSerializer.SerializeToNode(items) };
             case "change_webhook_delivery":
                 var op = args.Choice("operation", ["cancel","send_now","retry","replay"]) ?? throw Invalid();
@@ -113,7 +132,8 @@ internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, We
                 return new() { ["ok"] = true };
             case "list_event_actions":
                 return new() { ["items"] = new JsonArray(settings.EventActions.Select(Project).ToArray()),
-                    ["allow_event_changes"] = settings.Mcp.AllowEventChanges };
+                    ["timeout_seconds"] = settings.EventActionTimeoutSeconds is >= 1 and <= 600 ? settings.EventActionTimeoutSeconds : 5,
+                    ["retention_days"] = queue.Retention, ["allow_event_changes"] = settings.Mcp.AllowEventChanges };
             case "test_webhook":
                 var target = settings.EventActions.SingleOrDefault(a => a.Id == handler);
                 if (target?.Webhook is not { } hook || target.Events.Count == 0) throw Invalid();

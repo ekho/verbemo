@@ -101,7 +101,7 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         liveTranscription = new LiveTranscriptionCoordinator(capture, models, () => Settings);
         Mcp = new McpController(store, secrets, McpSnapshot,
             new Dictionary<string, JsonNode?> { ["interface_language"] = JsonValue.Create(settings.InterfaceLanguage) },
-            new McpActions(store, secrets, Webhooks, UpdateActions));
+            new McpActions(store, secrets, Webhooks, UpdateActions, path => Deletions.IsPending(path), Archive.Wake));
 
         coordinator.RecordingStarted += (_, directory) => EventActions.Notify(Webhooks.Settings(), "meeting.created", directory);
         coordinator.RecordingRenamed += (_, directory) => EventActions.Notify(Webhooks.Settings(), "meeting.updated", directory);
@@ -389,7 +389,10 @@ public sealed class VerbemoRuntime : IAsyncDisposable
             change(next);
             // Preserve all unrelated fields, including settings the current build cannot interpret.
             var expected = (JsonObject)raw.DeepClone();
-            expected["event_actions"] = JsonSerializer.SerializeToNode(next.EventActions, AppSettings.JsonOptions);
+            if (next.EventActionTimeoutSeconds != previous.EventActionTimeoutSeconds)
+                expected["event_action_timeout_seconds"] = next.EventActionTimeoutSeconds;
+            else
+                expected["event_actions"] = JsonSerializer.SerializeToNode(next.EventActions, AppSettings.JsonOptions);
             var temp = store.ConfigPath + "." + Guid.NewGuid();
             try
             {
@@ -400,6 +403,16 @@ public sealed class VerbemoRuntime : IAsyncDisposable
             finally { if (File.Exists(temp)) File.Delete(temp); }
             lastActionWrite = expected;
             settings = next;
+        }
+        foreach (var action in next.EventActions.Where(a => a.Enabled && previous.EventActions.Any(old => old.Id == a.Id && !old.Enabled)))
+        {
+            try
+            {
+                foreach (var run in new BackfillRunner(DataDirectory).Runs().Where(r => r.ActionId == action.Id && r.Active))
+                    Archive.Wake(run.Id);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            { Trace.WriteLine("Unable to resume archive"); }
         }
         foreach (var removed in RemovedActions(previous, next, true, []))
             PurgeBackfill(ledger => ledger.Purge(removed));

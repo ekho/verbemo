@@ -12,6 +12,7 @@ import Foundation
     private let snapshot: () -> Snapshot
     private var host: MCPHTTP?
     private var transition: Task<Void, Never>?
+    private var archive = MCPArchive()
     private var epoch = UUID()
     private var currentConfig: MCPConfiguration?
     private var currentRoot: URL?
@@ -65,6 +66,7 @@ import Foundation
         } catch { revoke(); status = "MCP closed — settings or local token unreadable"; onChange?() }
     }
     private func revoke() {
+        archive = MCPArchive()
         epoch = UUID(); host?.stopAdmission()
         let previous = transition, old = host
         transition = Task { await previous?.value; await old?.stop() }
@@ -139,7 +141,7 @@ import Foundation
             let runtime = MCPLibrary.Runtime(root: state.root, port: config.port, recording: state.recording, processing: processing,
                 pendingDeletion: { pending.contains($0) }, cancelled: { scope.isCancelled || Task.isCancelled }, deadline: .distantFuture)
             let settings = MCPSettings(raw: config.raw, effective: Self.effective(config, root: state.root), applied: applied, secretConfigured: ["mcp.token": true])
-            return MCPRequestContext(runtime: runtime, settings: settings, home: home)
+            return MCPRequestContext(runtime: runtime, settings: settings, home: home, archive: archive)
         } catch { revoke(); status = "MCP closed — configuration changed"; onChange?(); throw MCPFailure(.serverStopping) }
     }
     private static func effective(_ config: MCPConfiguration, root: URL) -> [String: MCPJSON] {

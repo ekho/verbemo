@@ -45,6 +45,7 @@ internal sealed class McpController(AppSettingsStore store, SecretStore secrets,
         lock (stateLock)
         {
             Interlocked.Increment(ref revision);
+            actions?.ResetPreview();
             // Cancellation can wake the client immediately. Clear the published address first.
             ActiveEndpoint = null;
             server?.StopAdmission();
@@ -85,6 +86,7 @@ internal sealed class McpController(AppSettingsStore store, SecretStore secrets,
             {
                 var copy = (JsonObject)raw.DeepClone();
                 copy.Remove("event_actions");
+                copy.Remove("event_action_timeout_seconds");
                 return McpContract.Hash(McpContract.Encode(copy));
             }
             var fingerprint = Fingerprint(load.Raw!);

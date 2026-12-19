@@ -76,6 +76,59 @@ public sealed class McpActionsTests
     }
 
     [Fact]
+    public async Task Archive_requires_fresh_single_use_confirmation()
+    {
+        var root = Directory.CreateTempSubdirectory("mcp-archive-");
+        try
+        {
+            var store = new AppSettingsStore(Path.Combine(root.FullName, "config.json"), root.FullName);
+            void Update(Action<AppSettings> change)
+            {
+                var settings = store.Load().Settings;
+                change(settings);
+                store.Save(settings);
+            }
+            var library = Path.Combine(root.FullName, "library");
+            Directory.CreateDirectory(Path.Combine(library, "qa"));
+            File.WriteAllText(Path.Combine(library, "qa", "meta.json"), """{"title":"Synthetic"}""");
+            Update(s => { s.Mcp.AllowEventChanges = true; s.RecordingsDirectory = library; });
+            var queue = new WebhookQueue(store, root.FullName);
+            var woken = new List<Guid>();
+            var service = new McpActions(store, new SecretStore(Guid.NewGuid().ToString()), queue, Update, wake: woken.Add);
+            var item = await service.Call("create_event_action", new() { ["kind"]="webhook", ["name"]="test",
+                ["url"]="https://example.invalid/private", ["events"]=new JsonArray("meeting.created"),
+                ["enabled"]=true, ["backfill_rate"]=5 }, default);
+            Assert.Equal(5, item["backfill_rate"]!.GetValue<int>());
+            await service.Call("update_event_settings", new() { ["retention_days"]=12 }, default);
+            Assert.Equal(12, queue.Retention);
+            var id = item["handler_id"]!.GetValue<string>();
+            var request = new JsonObject { ["handler_id"]=id, ["period"]="all" };
+            var preview = await service.Call("preview_event_backfill", request, default);
+            Assert.Equal(1, preview["events"]!.GetValue<int>());
+            var runner = new BackfillRunner(root.FullName);
+            Assert.Empty(runner.Runs());
+            var consent = new JsonObject { ["preview_id"]=preview["preview_id"]!.DeepClone(), ["confirm"]=false };
+            await Assert.ThrowsAsync<McpFailure>(() => service.Call("start_event_backfill", consent, default));
+            await service.Call("update_event_action", new() { ["handler_id"]=id, ["url"]="https://example.invalid/new" }, default);
+            consent["confirm"]=true;
+            await Assert.ThrowsAsync<McpFailure>(() => service.Call("start_event_backfill", consent, default));
+            Assert.Empty(runner.Runs());
+            var fresh = await service.Call("preview_event_backfill", request, default);
+            consent["preview_id"]=fresh["preview_id"]!.DeepClone();
+            var result = await service.Call("start_event_backfill", consent, default);
+            await Assert.ThrowsAsync<McpFailure>(() => service.Call("start_event_backfill", consent, default));
+            var run = result["run_id"]!.GetValue<string>();
+            Assert.Equal(Guid.Parse(run), Assert.Single(woken));
+            var detail = await service.Call("get_event_backfill", new() { ["run_id"]=run }, default);
+            Assert.Equal(1, detail["total"]!.GetValue<int>());
+            foreach (var op in new[] { "pause","resume","cancel" })
+                await service.Call("change_event_backfill", new() { ["run_id"]=run, ["operation"]=op, ["confirm"]=true }, default);
+            Assert.True(Assert.Single(runner.Runs()).Cancelled);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task Script_changes_require_live_permission()
     {
         var root = Directory.CreateTempSubdirectory("mcp-actions-");

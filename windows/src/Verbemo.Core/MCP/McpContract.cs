@@ -17,7 +17,7 @@ public sealed class McpFailure(string code) : Exception(code)
 
 public static class McpContract
 {
-    public static readonly string[] Tools = [..LibraryToolsForClients(), "list_event_actions", "create_event_action", "update_event_action", "delete_event_action", "test_webhook", "list_webhook_deliveries", "change_webhook_delivery"];
+    public static readonly string[] Tools = [..LibraryToolsForClients(), "preview_event_backfill", "start_event_backfill", "list_event_backfills", "get_event_backfill", "change_event_backfill", "list_event_actions", "update_event_settings", "create_event_action", "update_event_action", "delete_event_action", "test_webhook", "list_webhook_deliveries", "change_webhook_delivery"];
     public static string[] LibraryToolsForClients() => ["list_meetings", "get_meeting", "list_transcript_versions", "get_meeting_transcript", "get_meeting_summary", "search_meetings", "get_meeting_audio", "get_settings"];
     public static readonly string[] Stages = ["transcription", "diarization", "speaker_naming", "summary"];
     public static readonly string[] States = ["pending", "running", "deferred", "failed", "off", "done", "cancelled", "unknown"];

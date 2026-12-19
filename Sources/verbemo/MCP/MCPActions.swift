@@ -14,12 +14,18 @@ enum MCPActions {
         let description: String
         let required: [String]
         let optional: [String]
-        var writes: Bool { !name.hasPrefix("list_") }
+        var writes: Bool { !name.hasPrefix("list_") && name != "preview_event_backfill" && name != "get_event_backfill" }
         var keys: Set<String> { Set(required + optional) }
     }
-    static let fields = ["name", "events", "enabled", "script", "url", "auth", "field", "secret", "sections"]
+    static let fields = ["name", "events", "enabled", "script", "url", "auth", "field", "secret", "sections", "backfill_rate"]
     static let commands = [
+        Command(name: "preview_event_backfill", description: "Preview existing recordings for an enabled handler. Period day, week (default), month, quarter, all or ISO timestamp. No data sent. Review counts and destination with user.", required: ["handler_id"], optional: ["period", "repeat_sent", "exclude_meeting_ids", "offset", "limit"]),
+        Command(name: "start_event_backfill", description: "Only after explicit user approval of preview, pass its single-use preview_id and confirm=true within five minutes.", required: ["preview_id", "confirm"], optional: []),
+        Command(name: "list_event_backfills", description: "List archive runs and counts by state.", required: [], optional: ["handler_id"]),
+        Command(name: "get_event_backfill", description: "List deliveries in an archive run.", required: ["run_id"], optional: ["limit", "offset"]),
+        Command(name: "change_event_backfill", description: "Explicitly confirm pause, resume, cancel, retry_failed, retry (delivery_id) or redirect (remaining events to changed recipient).", required: ["run_id", "operation", "confirm"], optional: ["delivery_id"]),
         Command(name: "list_event_actions", description: "List scripts and webhooks without credentials. URLs are hidden.", required: [], optional: []),
+        Command(name: "update_event_settings", description: "Set exactly one of timeout_seconds (1–600) or retention_days (1–365, expires old deliveries immediately).", required: [], optional: ["timeout_seconds", "retention_days"]),
         Command(name: "create_event_action", description: "Create script (absolute script path) or webhook (url, auth none/header/basic, field header or username, write-only secret, sections). Disabled by default.", required: ["kind", "name", "events"], optional: ["enabled"] + fields.dropFirst(3)),
         Command(name: "update_event_action", description: "Patch a handler. Omit secret to keep it on unchanged destination and auth. Supply secret to rotate.", required: ["handler_id"], optional: fields),
         Command(name: "delete_event_action", description: "Delete a handler and its credential.", required: ["handler_id"], optional: []),
@@ -34,7 +40,7 @@ enum MCPActions {
     }
     static func project(_ action: EventAction) -> MCPJSON {
         var item: [String: MCPJSON] = ["handler_id": .string(action.id.uuidString), "name": .string(action.name),
-            "enabled": .bool(action.enabled), "events": .array(action.events.map(MCPJSON.string)),
+            "backfill_rate": .int(action.backfillRate), "enabled": .bool(action.enabled), "events": .array(action.events.map(MCPJSON.string)),
             "kind": .string(action.webhook == nil ? "script" : "webhook")]
         if let hook = action.webhook {
             item["auth"] = .string(hook.auth)
@@ -49,6 +55,10 @@ enum MCPActions {
                       store: (String) throws -> UUID = WebhookSecrets.store) throws -> EventAction {
         let invalid = MCPFailure(.invalidParams)
         var action = previous ?? EventAction(name: "", script: "", events: [], enabled: false)
+        if let rate = try args.integer("backfill_rate", range: 0...10) {
+            guard [0, 1, 5, 10].contains(rate) else { throw invalid }
+            action.backfillRate = rate
+        }
         if let name = try args.string("name") { action.name = name.trimmingCharacters(in: .whitespacesAndNewlines) }
         if let events = try args.strings("events") { action.events = events }
         if let value = args.values["enabled"] {
@@ -60,7 +70,7 @@ enum MCPActions {
               Set(action.events).count == action.events.count else { throw invalid }
         let kind = try args.choice("kind", ["script", "webhook"], default: action.webhook == nil ? "script" : "webhook")
         if kind == "script" {
-            try args.validateKeys(["kind", "handler_id", "name", "events", "enabled", "script"])
+            try args.validateKeys(["kind", "handler_id", "name", "events", "enabled", "script", "backfill_rate"])
             if let script = try args.string("script") { action.script = script }
             guard action.script.hasPrefix("/"), !action.script.utf8.contains(0) else { throw invalid }
             return action
@@ -98,7 +108,7 @@ enum MCPActions {
         return action
     }
 
-    @MainActor static func call(_ command: Command, _ args: MCPArguments) async throws -> MCPJSON {
+    @MainActor static func call(_ command: Command, _ args: MCPArguments, archive: MCPArchive? = nil, runtime: MCPLibrary.Runtime? = nil) async throws -> MCPJSON {
         let invalid = MCPFailure(.invalidParams)
         guard !command.writes || permitted else { throw MCPFailure(.permissionDenied) }
         try Task.checkCancellation()
@@ -109,6 +119,15 @@ enum MCPActions {
             return value
         }
         let handler = try args.values["handler_id"] == nil ? nil : id("handler_id")
+        if command.name == "update_event_settings" {
+            guard args.values.count == 1 else { throw invalid }
+            if let seconds = try args.integer("timeout_seconds", range: 1...600) {
+                guard Config.update(path: Config.Key.eventActionTimeout.path, value: seconds) else { throw MCPFailure(.dataUnreadable) }
+            } else if let days = try args.integer("retention_days", range: 1...365) {
+                try WebhookQueue.shared.setRetention(days)
+            }
+            return .object(["ok": .bool(true)])
+        }
         if command.name == "list_webhook_deliveries" {
             let state = try args.choice("state", ["waiting", "delivered", "failed", "cancelled"])
             let offset = try args.integer("offset") ?? 0
@@ -120,6 +139,7 @@ enum MCPActions {
                 MCPJSON.object(["delivery_id": .string(row.id.uuidString), "handler_id": .string(row.handler.uuidString),
                     "event": .string(row.event), "state": .string(row.state.rawValue), "running": .bool(row.running),
                     "attempts": .int(row.attempts), "created": .string(ISO8601DateFormatter().string(from: row.created)),
+                    "next_attempt": row.state == .waiting && !row.running ? .string(ISO8601DateFormatter().string(from: row.next)) : .null,
                     "result": .string(row.result)])
             }
             return .object(["items": .array(items), "total": .int(rows.count)])
@@ -133,8 +153,14 @@ enum MCPActions {
         if let raw = Config.value(.eventActions, in: json), EventAction.decode(raw) == nil { throw MCPFailure(.dataUnreadable) }
         var actions = EventAction.configured
         guard Set(actions.map(\.id)).count == actions.count else { throw MCPFailure(.dataUnreadable) }
+        if command.name.contains("event_backfill") {
+            guard let archive, let runtime else { throw MCPFailure(.dataUnreadable) }
+            return try await archive.call(command.name, args: args, actions: actions, runtime: runtime)
+        }
         if command.name == "list_event_actions" {
-            return .object(["items": .array(actions.map(project)), "allow_event_changes": .bool(permitted)])
+            return .object(["items": .array(actions.map(project)), "allow_event_changes": .bool(permitted),
+                            "timeout_seconds": .int(EventAction.timeout(Config.value(.eventActionTimeout, in: json)) ?? 5),
+                            "retention_days": .int(WebhookQueue.shared.retention)])
         }
         let index = actions.firstIndex { $0.id == handler }
         if handler != nil && index == nil { throw invalid }
@@ -160,6 +186,12 @@ enum MCPActions {
             throw MCPFailure(.dataUnreadable)
         }
         if old != fresh && !actions.contains(where: { $0.webhook?.credential == old }) { WebhookSecrets.remove(old) }
+        if let replacement, previous?.enabled == false, replacement.enabled,
+           let runs = try? BackfillRunner.shared.runs() {
+            for run in runs where run.actionID == replacement.id && run.active {
+                BackfillWorker.shared.wake(run.id)
+            }
+        }
         return replacement.map(project) ?? .object(["ok": .bool(true)])
     }
 }

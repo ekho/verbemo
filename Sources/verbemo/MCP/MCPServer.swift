@@ -31,6 +31,7 @@ struct MCPRequestContext: Sendable {
     let runtime: MCPLibrary.Runtime
     let settings: MCPSettings?
     var home: Home = .current
+    var archive: MCPArchive? = nil
 }
 
 enum MCPServer {
@@ -143,7 +144,7 @@ enum MCPServer {
                 do {
                     if let command = MCPActions.commands.first(where: { $0.name == name }) {
                         return try await Home.$scoped.withValue(context.home) {
-                            try await MCPContract.resultEnvelope(MCPActions.call(command, MCPArguments(values: args)))
+                            try await MCPContract.resultEnvelope(MCPActions.call(command, MCPArguments(values: args), archive: context.archive, runtime: context.runtime))
                         }
                     }
                     return try await withCheckedThrowingContinuation { continuation in
@@ -218,7 +219,7 @@ enum MCPServer {
             }
             if let command { keys = command.keys; required = command.required }
             let properties = keys.reduce(into: [String: Value]()) { result, key in
-                let type = ["keys", "participants", "events", "sections"].contains(key) ? "array" : ["limit", "offset", "start_ms", "end_ms"].contains(key) ? "integer" : (key == "enabled" || key.hasPrefix("has_")) ? "boolean" : "string"
+                let type = ["keys", "participants", "events", "sections", "exclude_meeting_ids"].contains(key) ? "array" : ["limit", "offset", "timeout_seconds", "retention_days", "backfill_rate", "start_ms", "end_ms"].contains(key) ? "integer" : (["enabled", "confirm", "repeat_sent"].contains(key) || key.hasPrefix("has_")) ? "boolean" : "string"
                 var schema: [String: Value] = ["type": .string(type)]
                 if type == "array" { schema["items"] = .object(["type": .string("string")]) }
                 result[key] = .object(schema)
