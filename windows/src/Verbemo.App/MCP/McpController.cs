@@ -11,7 +11,7 @@ namespace Verbemo.App.MCP;
 
 internal sealed class McpController(AppSettingsStore store, SecretStore secrets,
     Func<string, int, CancellationToken, McpLibrary.Runtime> snapshot,
-    IReadOnlyDictionary<string, JsonNode?> applied) : IAsyncDisposable
+    IReadOnlyDictionary<string, JsonNode?> applied, McpActions? actions = null) : IAsyncDisposable
 {
     internal const string TokenName = "mcp.token";
     private readonly SemaphoreSlim gate = new(1, 1);
@@ -45,8 +45,9 @@ internal sealed class McpController(AppSettingsStore store, SecretStore secrets,
         lock (stateLock)
         {
             Interlocked.Increment(ref revision);
-            server?.StopAdmission();
+            // Cancellation can wake the client immediately. Clear the published address first.
             ActiveEndpoint = null;
+            server?.StopAdmission();
             if (Status is "running" or "starting") SetStatus("reconfiguring");
         }
     }
@@ -80,14 +81,20 @@ internal sealed class McpController(AppSettingsStore store, SecretStore secrets,
             if (!config.Mcp.Enabled) { SetStatusFor(expected,"disabled"); return; }
             var token = ReadToken();
             if (!ValidToken(token)) { SetStatusFor(expected,token is null ? "token_missing" : "credentials_unavailable"); return; }
-            var fingerprint = McpContract.Hash(McpContract.Encode(load.Raw!));
+            static string Fingerprint(JsonObject raw)
+            {
+                var copy = (JsonObject)raw.DeepClone();
+                copy.Remove("event_actions");
+                return McpContract.Hash(McpContract.Encode(copy));
+            }
+            var fingerprint = Fingerprint(load.Raw!);
             bool Current()
             {
                 if (exiting || expected != Volatile.Read(ref revision)) return false;
                 try
                 {
                     var fresh = ReadConfiguration(store);
-                    if (McpContract.Hash(McpContract.Encode(fresh.Raw!)) == fingerprint && McpServer.SameToken(token!, ReadToken())) return !exiting && expected == Volatile.Read(ref revision);
+                    if (Fingerprint(fresh.Raw!) == fingerprint && McpServer.SameToken(token!, ReadToken())) return !exiting && expected == Volatile.Read(ref revision);
                 }
                 catch { }
                 lock (stateLock)
@@ -107,7 +114,9 @@ internal sealed class McpController(AppSettingsStore store, SecretStore secrets,
                 return new(load.Raw!,effective,applied,configured,store.HomeDirectory);
             }
             var next = new McpServer(config.Mcp.Port, token!, Current,
-                (name,args,ct) => Task.Run(() => McpQueries.Call(name,args,snapshot(config.RecordingsDirectory,config.Mcp.Port,ct),name == "get_settings" ? Settings() : null), CancellationToken.None),
+                (name,args,ct) => actions != null && McpActions.Commands.ContainsKey(name)
+                    ? actions.Call(name,args,ct)
+                    : Task.Run(() => McpQueries.Call(name,args,snapshot(config.RecordingsDirectory,config.Mcp.Port,ct),name == "get_settings" ? Settings() : null), CancellationToken.None),
                 (meeting,audio,ct) => Task.Run(() => McpLibrary.OpenAudio(meeting,audio,snapshot(config.RecordingsDirectory,config.Mcp.Port,ct)), CancellationToken.None), limits);
             lock (stateLock)
             {

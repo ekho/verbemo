@@ -62,6 +62,7 @@ indirect enum MCPJSON: Codable, Sendable, Equatable {
 
 struct MCPFailure: Error, Sendable, Equatable {
     enum Code: String, Sendable {
+        case permissionDenied = "permission_denied"
         case meetingNotFound = "meeting_not_found", versionNotFound = "version_not_found"
         case artifactNotFound = "artifact_not_found", artifactNotReady = "artifact_not_ready"
         case dataUnreadable = "data_unreadable", contentChanged = "content_changed"
@@ -77,7 +78,8 @@ struct MCPFailure: Error, Sendable, Equatable {
 }
 
 enum MCPContract {
-    static let tools = ["list_meetings", "get_meeting", "list_transcript_versions", "get_meeting_transcript", "get_meeting_summary", "search_meetings", "get_meeting_audio", "get_settings"]
+    static let tools = libraryTools + MCPActions.commands.map(\.name)
+    static let libraryTools = ["list_meetings", "get_meeting", "list_transcript_versions", "get_meeting_transcript", "get_meeting_summary", "search_meetings", "get_meeting_audio", "get_settings"]
     static let softTextBytes = 64 * 1024
     static let hardResponseBytes = 1024 * 1024
     static let stages = ["transcription", "diarization", "speaker_naming", "summary"]

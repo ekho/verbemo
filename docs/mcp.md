@@ -1,6 +1,6 @@
 # Local MCP access
 
-Verbemo's local MCP service lets a local AI client find saved meetings, read transcripts and summaries, and obtain saved audio. Enable it in the dedicated MCP settings page. The application must remain running; closing its window keeps the service available, and quitting or disabling MCP closes access.
+Verbemo's local MCP service lets a local AI client find saved meetings, read transcripts and summaries, obtain saved audio, and inspect event handlers and webhook deliveries. Enable it in the dedicated MCP settings page. The application must remain running; closing its window keeps the service available, and quitting or disabling MCP closes access.
 
 This guide accompanies issue #63. Runtime acceptance and exact client versions are recorded in the [testing report](testing/2026-10-28-local-mcp.md); a configuration example alone does not establish compatibility.
 
@@ -69,6 +69,33 @@ Open Settings → MCP, add a local server, and use the executable and arguments 
 | `get_meeting_summary` | Markdown pages with stale/provenance information |
 | `get_meeting_audio` | Finalized saved audio and, through the bridge, downloaded local files |
 | `get_settings` | Known effective/saved settings with secrets and hooks redacted |
+| `list_event_actions` | Handler IDs, names, types, events, enabled state, script paths or webhook options, and the current write permission |
+| `list_webhook_deliveries` | Delivery history with IDs, state, time, attempts and result. Optional filters are `handler_id` and `state`. Use `offset` and `limit` (default 20, maximum 100). |
+| `create_event_action` | Create a script or webhook, disabled by default |
+| `update_event_action` | Change specified fields of an existing `handler_id` |
+| `delete_event_action` | Remove a handler by `handler_id` |
+| `test_webhook` | POST a synthetic example to a saved webhook by `handler_id`. Returns HTTP status only. |
+| `change_webhook_delivery` | Cancel, expedite, retry or replay a delivery |
+
+## Handler and delivery permissions
+
+**Settings → MCP → Access → Allow handler and delivery changes** is off by default. It controls all five write tools, including tests and manual sends. Each call checks the local permission. A denied call returns `permission_denied`. No tool can enable the permission. All clients with the local token share it.
+
+Enable this only for trusted clients. A client can register any local script and arrange to run it with your user permissions when an event occurs. Scripts have the same access to files and system services as other programs you run. Clients can also send meeting data to external servers. Turning write access off prevents further MCP changes. Previously enabled handlers and queued work continue to run.
+
+Create a handler with `kind` (`script` or `webhook`), `name`, a nonempty `events` array and optional boolean `enabled`. For a script provide an absolute local `script` path. For a webhook provide `url` (HTTPS or loopback HTTP). Optional `sections` selects from `metadata`, `details`, `calendar`, `participants`, `transcript`, `speakers` and `summary`. The default is metadata. See [webhook payloads](webhooks.md).
+
+```json
+{"kind":"webhook","name":"Summary QA","events":["summary.ready"],"url":"https://example.invalid/inbox","sections":["metadata","summary"]}
+```
+
+Events are `meeting.created`, `meeting.updated`, `meeting.before_delete`, `audio.saved`, `transcript.ready`, `speakers.ready`, `summary.ready` and `processing.failed`. Updates retain omitted values. To change type, create a new handler.
+
+Use `auth` of `none` (default), `header` or `basic`. For header auth, `field` names the header and `secret` is the complete value. For Basic, `field` is the username and `secret` is the password. Supplying `secret` creates or rotates a credential in the platform store. An existing credential can only be reused with the same URL, auth mode and field. Setting `auth` to `none` clears it. MCP returns `secret_configured`, never the credential, its storage ID, destination URL, request body or response preview. The calling client can see the secret it submits. Use the local editor if the client or its logs must never see it.
+
+For `change_webhook_delivery`, pass `delivery_id` and `operation`. Use `cancel` or `send_now` for waiting deliveries, `retry` for failed or cancelled deliveries and `replay` for delivered ones. Active requests cannot be changed. Sending schedules the existing snapshot against current settings. Check history for the final outcome. Replays can repeat external effects.
+
+## Meeting data
 
 These operations do not transcribe, summarize, rename, migrate, recover, mix, or modify a meeting. Unknown participants stay unknown. A saved stale summary remains available and is marked stale. When an older summary's source version cannot be proven, `source_version_id` is null.
 

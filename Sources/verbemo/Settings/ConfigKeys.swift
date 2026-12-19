@@ -19,6 +19,7 @@ extension Config {
     enum Key: String, CaseIterable, Sendable {
         case recordingsDir = "recordings_dir"
         case mcpEnabled = "mcp.enabled"
+        case mcpAllowEventChanges = "mcp.allow_event_changes"
         case mcpPort = "mcp.port"
         case ktalkEnabled = "call_integrations.ktalk.enabled"
         case ktalkLaunch = "call_integrations.ktalk.launch_on_start"

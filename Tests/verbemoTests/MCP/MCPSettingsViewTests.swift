@@ -13,6 +13,24 @@ struct MCPSettingsViewTests {
         if id.hasPrefix("mcp.section.") { button.state = button.state == .on ? .off : .on }
         _ = button.sendAction(button.action, to: button.target)
     }
+    @Test(.freshHome(config: #"{"mcp":{"enabled":true}}"#))
+    func permissionPersistsIndependentlyOfServerToggle() throws {
+        let card = MCPSettingsView()
+        try click(card, "mcp.section.access")
+        let permission: NSSwitch = try control(card, "mcp.allow_event_changes")
+        #expect(permission.state == .off)
+        #expect(permission.accessibilityLabel()?.isEmpty == false)
+        for state in [NSControl.StateValue.on, .off] {
+            permission.state = state
+            _ = permission.sendAction(permission.action, to: permission.target)
+            #expect(MCPActions.permitted == (state == .on))
+            #expect(try MCPConfiguration.read(home: .current).enabled)
+            let reopened = MCPSettingsView()
+            try click(reopened, "mcp.section.access")
+            let restored: NSSwitch = try control(reopened, "mcp.allow_event_changes")
+            #expect(restored.state == state)
+        }
+    }
     @Test(.freshHome) func disabledCardContainsOnlyTitleAndToggle() throws {
         let app = ApplicationWindow()
         defer { _ = app.stopForTermination() }

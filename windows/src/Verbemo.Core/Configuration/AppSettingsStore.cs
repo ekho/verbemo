@@ -116,12 +116,12 @@ public sealed class AppSettingsStore(string configPath, string homeDirectory)
             if (sections.Length == 1)
             {
                 if (sections[0].Value is not JsonObject mcp) throw new JsonException("MCP configuration must be an object.");
-                foreach (var key in new[] { "enabled", "port" })
+                foreach (var key in new[] { "enabled", "port", "allow_event_changes" })
                 {
                     var entries = mcp.Where(pair => pair.Key.Equals(key, StringComparison.OrdinalIgnoreCase)).ToArray();
                     if (entries.Length > 1) throw new JsonException("MCP configuration is ambiguous.");
                     if (entries.Length == 0) continue;
-                    if (entries[0].Value is not JsonValue value || (key == "enabled"
+                    if (entries[0].Value is not JsonValue value || (key != "port"
                         ? !value.TryGetValue<bool>(out _)
                         : !value.TryGetValue<int>(out var port) || port is <1024 or >65535))
                         throw new JsonException("MCP enabled must be boolean and port must be an integer from 1024 to 65535.");

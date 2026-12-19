@@ -27,7 +27,7 @@ public sealed class McpTransportTests
         (_,_,_) => throw new McpFailure("artifact_missing"));
 
     [Fact]
-    public async Task Stateless_sdk_negotiates_real_codex_initialize_and_lists_only_eight_readonly_tools()
+    public async Task Stateless_sdk_negotiates_real_codex_initialize_and_lists_tools_with_accurate_permissions()
     {
         var port=Port(); await using var server=Server(port); await server.StartAsync(); using var client=Client(port);
         using var initialized=await Post(client,"""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{"experimental":{"codex/auth-change":{}},"elicitation":{"form":{},"url":{}}},"clientInfo":{"name":"codex","version":"0.154.0"}}}""");
@@ -37,7 +37,8 @@ public sealed class McpTransportTests
         using var listed=await Post(client,"""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
         var tools=McpBridge.DecodeReply(await listed.Content.ReadAsByteArrayAsync(),listed.Content.Headers.ContentType!.MediaType!)["result"]!["tools"]!.AsArray();
         Assert.Equal(McpContract.Tools.Order(),tools.Select(x=>x!["name"]!.GetValue<string>()).Order());
-        Assert.All(tools,x=> { Assert.True(x!["annotations"]!["readOnlyHint"]!.GetValue<bool>()); Assert.False(x["annotations"]!["openWorldHint"]!.GetValue<bool>()); });
+        Assert.All(tools,x=> { var write = McpActions.Commands.GetValueOrDefault(x!["name"]!.GetValue<string>())?.Writes == true;
+            Assert.Equal(!write,x["annotations"]!["readOnlyHint"]!.GetValue<bool>()); Assert.Equal(write,x["annotations"]!["openWorldHint"]!.GetValue<bool>()); });
     }
 
     [Fact]

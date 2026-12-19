@@ -553,7 +553,7 @@ struct SettingsControllerTests {
         for entry in entries {
             application.navigate(SettingsPage.destination(for: entry.path))
             let control = try #require(settings.renderedControls.first { $0.identifier?.rawValue == entry.path.joined(separator: ".") })
-            if entry.path == ["mcp", "port"] {
+            if entry.path == ["mcp", "port"] || entry.path == MCPActions.path {
                 #expect(control.window == nil)
                 #expect(!application.settings.content(for: .mcp).allDescendants.contains { $0 === control })
             } else { #expect(control.window === application.panel) }

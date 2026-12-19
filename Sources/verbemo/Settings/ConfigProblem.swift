@@ -99,7 +99,7 @@ extension Config {
                 let isBoolean = (found as? NSNumber).map {
                     CFGetTypeID($0) == CFBooleanGetTypeID()
                 } == true
-                expected = ([.localDiarization, .mcpEnabled].contains(key) ? isBoolean : found as? Bool != nil)
+                expected = ([.localDiarization, .mcpEnabled, .mcpAllowEventChanges].contains(key) ? isBoolean : found as? Bool != nil)
                     ? nil : localised("true or false", "true или false")
             case .number?:
                 let isFiniteNumber = (found as? NSNumber).map {

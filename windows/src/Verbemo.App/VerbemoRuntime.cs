@@ -100,7 +100,8 @@ public sealed class VerbemoRuntime : IAsyncDisposable
         Deletions.Failed += (_, error) => Notify("Verbemo", error.Message, NotificationKind.Error);
         liveTranscription = new LiveTranscriptionCoordinator(capture, models, () => Settings);
         Mcp = new McpController(store, secrets, McpSnapshot,
-            new Dictionary<string, JsonNode?> { ["interface_language"] = JsonValue.Create(settings.InterfaceLanguage) });
+            new Dictionary<string, JsonNode?> { ["interface_language"] = JsonValue.Create(settings.InterfaceLanguage) },
+            new McpActions(store, secrets, Webhooks, UpdateActions));
 
         coordinator.RecordingStarted += (_, directory) => EventActions.Notify(Webhooks.Settings(), "meeting.created", directory);
         coordinator.RecordingRenamed += (_, directory) => EventActions.Notify(Webhooks.Settings(), "meeting.updated", directory);
@@ -369,8 +370,53 @@ public sealed class VerbemoRuntime : IAsyncDisposable
             property.SetValue(target, property.GetValue(source));
     }
 
+    private JsonObject? lastActionWrite;
+
+    private void UpdateActions(Action<AppSettings> change)
+    {
+        AppSettings previous, next;
+        lock (settingsLock)
+        {
+            var current = McpController.ReadConfiguration(store);
+            var raw = current.Raw!;
+            var saved = raw["event_actions"];
+            if (!current.Settings.Mcp.AllowEventChanges) throw new McpFailure("permission_denied");
+            if ((saved != null && (saved is not JsonArray rows || rows.Count != current.Settings.EventActions.Count))
+                || !JsonNode.DeepEquals(SettingsDocument.ToNode(current.Settings)["event_actions"], SettingsDocument.ToNode(settings)["event_actions"]))
+                throw new McpFailure("content_changed");
+            previous = settings;
+            next = settings.Clone();
+            change(next);
+            // Preserve all unrelated fields, including settings the current build cannot interpret.
+            var expected = (JsonObject)raw.DeepClone();
+            expected["event_actions"] = JsonSerializer.SerializeToNode(next.EventActions, AppSettings.JsonOptions);
+            var temp = store.ConfigPath + "." + Guid.NewGuid();
+            try
+            {
+                File.WriteAllText(temp, expected.ToJsonString(AppSettings.JsonOptions));
+                if (!JsonNode.DeepEquals(store.ReadDocument(), raw)) throw new McpFailure("content_changed");
+                File.Replace(temp, store.ConfigPath, null);
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+            lastActionWrite = expected;
+            settings = next;
+        }
+        foreach (var removed in RemovedActions(previous, next, true, []))
+            PurgeBackfill(ledger => ledger.Purge(removed));
+        SettingsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     private void ScheduleReload()
     {
+        // A handler write has already been applied. Do not disconnect its own caller.
+        lock (settingsLock)
+        {
+            if (lastActionWrite != null)
+            {
+                if (JsonNode.DeepEquals(store.Load().Raw, lastActionWrite)) return;
+                lastActionWrite = null;
+            }
+        }
         Mcp.Revoke();
         var debounce = new CancellationTokenSource();
         Interlocked.Exchange(ref reloadDebounce, debounce)?.Cancel();

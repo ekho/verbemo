@@ -17,6 +17,7 @@ import AppKit
     var onError: ((String) -> Void)?
     var pasteboard = NSPasteboard.general
     private let executable: String
+    private let allowChanges = NSSwitch()
     private let toggle = NSSwitch()
     private let port = NSTextField()
     private let body = NSStackView()
@@ -33,9 +34,9 @@ import AppKit
     private var lastEnabled = false
     private var configurationReadable = true
     private var lastControllerStatus: String?
-    private enum ErrorSource { case port, setupCopy, tokenCopy, rotation, enable, server }
+    private enum ErrorSource { case permission, port, setupCopy, tokenCopy, rotation, enable, server }
     private var operationErrorSource: ErrorSource?
-    var schemaControls: [NSControl] { [toggle, port] }
+    var schemaControls: [NSControl] { [toggle, allowChanges, port] }
 
     init(controller: MCPController? = nil, executable: String = Bundle.main.executableURL?.path ?? CommandLine.arguments[0]) {
         self.controller = controller; self.executable = executable
@@ -88,7 +89,15 @@ import AppKit
         token.copyToken = { [weak self] in self?.copyCurrentToken() }
         let copy = button(localised("Copy token", "Копировать токен"), id: "mcp.copy-token", action: #selector(copyToken))
         let rotate = button(localised("Rotate token", "Заменить токен"), id: "mcp.rotate-token", action: #selector(rotateToken))
+        allowChanges.identifier = .init("mcp.allow_event_changes")
+        let permissionTitle = localised("Allow handler and delivery changes", "Разрешить изменение обработчиков и доставок")
+        allowChanges.setAccessibilityLabel(permissionTitle)
+        allowChanges.target = self
+        allowChanges.action = #selector(permissionChanged)
         section("access", title: localised("Access", "Доступ"), expanded: false, views: [
+            SetupLayout.row(title: label(permissionTitle), trailing: [allowChanges]),
+            label(localised("All connected clients can run arbitrary local scripts with your permissions and send meeting data to external servers.",
+                            "Все подключённые клиенты смогут запускать любые локальные скрипты с вашими правами и отправлять данные встреч на внешние серверы.")),
             label(localised("Token for direct HTTP access", "Токен для прямого HTTP-доступа")), token, copy,
             label(localised("Copying inserts the full token", "При копировании будет подставлен полный токен")), rotate,
             label(localised("The native bridge reads the protected token itself. Standard client setup does not need a token.", "Нативный мост сам читает защищённый токен. Для обычной настройки клиента токен не нужен."))])
@@ -136,6 +145,7 @@ import AppKit
             configurationReadable = true; lastEnabled = config.enabled
             if !portIsDirty { port.stringValue = String(config.port) }
         } else { configurationReadable = false }
+        allowChanges.state = MCPActions.permitted ? .on : .off
         toggle.state = lastEnabled ? .on : .off
         if lastEnabled, body.superview == nil {
             addArrangedSubview(body)
@@ -196,6 +206,12 @@ import AppKit
             content.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
         }
         if !expanded, content.superview != nil { section.removeArrangedSubview(content); content.removeFromSuperview() }
+    }
+    @objc private func permissionChanged() {
+        if !Config.update(path: MCPActions.path, value: allowChanges.state == .on) {
+            report(localised("Could not save permission", "Не удалось сохранить разрешение"), source: .permission)
+        } else { clearError(from: .permission) }
+        allowChanges.state = MCPActions.permitted ? .on : .off
     }
     @objc private func enableChanged() {
         guard let controller else { report(localised("MCP controller unavailable", "Контроллер MCP недоступен"), source: .enable); refresh(); return }

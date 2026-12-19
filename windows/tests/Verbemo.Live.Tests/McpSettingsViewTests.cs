@@ -26,6 +26,24 @@ public sealed class McpSettingsViewTests
         Assert.DoesNotContain("mcp.enabled",SettingsContentView.EditorPaths[ApplicationDestination.General]);
         Assert.Contains("mcp.enabled",SettingsContentView.PrimaryPaths);
     }
+    [Fact]
+    public void Event_changes_have_an_independent_local_switch() => ApplicationWindowTests.OnSta(() =>
+    {
+        var state = new McpUiState(true,54321,true,"running",null);
+        var view = new McpSettingsView(() => state, _ => throw new InvalidOperationException(), _ => {},
+            () => null, () => Task.CompletedTask, @"C:\QA\Verbemo.exe",
+            setPermission: value => state = state with { AllowChanges = value });
+        var access = Descendants(view.View).OfType<Expander>().Last();
+        access.IsExpanded = true;
+        var permission = Assert.Single(Descendants(access).OfType<CheckBox>());
+        Assert.False(permission.IsChecked);
+        permission.IsChecked = true;
+        permission.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.True(state.AllowChanges);
+        state = state with { AllowChanges = false };
+        view.Refresh();
+        Assert.False(permission.IsChecked);
+    });
     [Theory]
     [InlineData(InterfaceLanguage.English)]
     [InlineData(InterfaceLanguage.Russian)]

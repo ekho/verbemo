@@ -241,6 +241,8 @@ enum SettingsSchema {
         Section(title: localised("Local MCP access", "Локальный доступ MCP"), entries: [
             Entry(["mcp", "enabled"], localised("Local MCP access", "Локальный доступ MCP"),
                   localised("Allow authenticated local clients to read this meeting library and download audio.", "Разрешить локальным клиентам с токеном читать библиотеку встреч и скачивать аудио."), .toggle, default: false),
+            Entry(["mcp", "allow_event_changes"], localised("Allow handler and delivery changes", "Разрешить изменение обработчиков и доставок"),
+                  localised("Clients can run scripts and send meeting data.", "Клиенты смогут запускать скрипты и отправлять данные встреч."), .toggle, default: false),
             Entry(["mcp", "port"], localised("MCP port", "Порт MCP"),
                   localised("Loopback only. Integer from 1024 to 65535; changing it disconnects clients.", "Только локальный компьютер. Целое число от 1024 до 65535; смена порта отключает клиентов."), .number(unit: ""), default: 52763),
         ]),
