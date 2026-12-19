@@ -18,7 +18,7 @@ internal sealed class SettingsContentView
     public Dictionary<ApplicationDestination, FrameworkElement> Pages { get; } = [];
     public static IReadOnlySet<string> PrimaryPaths => SettingsSchema.Sections.SelectMany(s => s.Entries)
         .Where(e => e.AskedInSetup).Select(e => e.Path).Concat(new[] { "summary.backend", "summary.openai_model", "summary.openai_base_url",
-            "summary.ollama_model", "summary.ollama_base_url", "mcp.enabled", "mcp.port" }).ToHashSet(StringComparer.Ordinal);
+            "summary.ollama_model", "summary.ollama_base_url", "mcp.enabled", "mcp.port", "mcp.allow_event_changes" }).ToHashSet(StringComparer.Ordinal);
     public static IReadOnlyDictionary<ApplicationDestination, string[]> EditorPaths => SettingsSchema.Sections.SelectMany(s => s.Entries)
         .GroupBy(e => Destination(e.Path)).ToDictionary(g => g.Key, g => g.Select(e => e.Path).ToArray());
 
@@ -28,9 +28,10 @@ internal sealed class SettingsContentView
         form = new SetupForm(runtime, showsConfigProblems: false);
         models = new ModelFilesView(runtime);
         mcp = new McpSettingsView(() => new(runtime.Settings.Mcp.Enabled, runtime.Settings.Mcp.Port,
-            !runtime.ConfigUnreadable, runtime.Mcp.Status, runtime.Mcp.ActiveEndpoint),
+            !runtime.ConfigUnreadable, runtime.Mcp.Status, runtime.Mcp.ActiveEndpoint, runtime.Settings.Mcp.AllowEventChanges),
             runtime.SetMcpEnabled, port => runtime.Update(settings => settings.Mcp.Port = port),
-            runtime.Mcp.ReadToken, runtime.Mcp.RotateAsync, Path.Combine(AppContext.BaseDirectory, "Verbemo.exe"));
+            runtime.Mcp.ReadToken, runtime.Mcp.RotateAsync, Path.Combine(AppContext.BaseDirectory, "Verbemo.exe"),
+            setPermission: value => runtime.Update(settings => settings.Mcp.AllowEventChanges = value));
         var primary = form.ExtractSettingsPages();
         foreach (var destination in EditorPaths.Keys)
         {
@@ -64,7 +65,7 @@ internal sealed class SettingsContentView
     public void Detach() { runtime.SettingsChanged -= Changed; runtime.Mcp.Changed -= Changed; form.Detach(); models.Detach(); foreach (var editor in advanced) editor.Detach(); }
     private static ApplicationDestination Destination(string path) => path switch
     {
-        "mcp.enabled" or "mcp.port" => ApplicationDestination.Mcp,
+        "mcp.enabled" or "mcp.port" or "mcp.allow_event_changes" => ApplicationDestination.Mcp,
         "recordings_dir" or "keep_audio" => ApplicationDestination.Storage,
         "event_actions" or "event_action_timeout_seconds" => ApplicationDestination.EventActions,
         "system_audio" => ApplicationDestination.Recording,

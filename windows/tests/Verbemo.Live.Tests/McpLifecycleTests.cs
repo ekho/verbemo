@@ -77,7 +77,13 @@ public sealed class McpLifecycleTests
         Assert.True(received>0);
         if(change=="token") { await fixture.Controller.RotateAsync(); Assert.Equal("running",fixture.Controller.Status); Assert.NotNull(fixture.Controller.ActiveEndpoint); }
         else if(change=="root") { var settings=fixture.Store.Load().Settings; settings.RecordingsDirectory=Path.Combine(fixture.Root,"new-root"); Directory.CreateDirectory(settings.RecordingsDirectory); fixture.Store.Save(settings); await fixture.Controller.ReconcileAsync(); }
-        else if(change=="config") File.WriteAllText(fixture.Store.ConfigPath,"{broken");
+        else if(change=="config")
+        {
+            // Replace atomically, as the settings editor does. A live reader denies in-place writes.
+            var broken = fixture.Store.ConfigPath + ".broken";
+            File.WriteAllText(broken,"{broken");
+            File.Replace(broken, fixture.Store.ConfigPath, null);
+        }
         else await fixture.Controller.DisposeAsync();
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try { while(true) { var count=await stream.ReadAsync(buffer,timeout.Token); if(count==0) break; received+=count; } } catch(IOException) { } catch(HttpRequestException) { }

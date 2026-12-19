@@ -127,7 +127,7 @@ final class SettingsController: NSObject, NSTextFieldDelegate {
 
     var representedSettingsPaths: [String] {
         rows.map { $0.entry.path.joined(separator: ".") }
-            + ["mcp.enabled", "mcp.port"]
+            + ["mcp.enabled", "mcp.allow_event_changes", "mcp.port"]
             + [Config.Key.calendarIDs.rawValue]
             + Array(SetupForm.settingsCoveredPaths.intersection(Set(SettingsSchema.sections.flatMap(\.entries).map { $0.path.joined(separator: ".") })))
     }

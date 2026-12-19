@@ -1,6 +1,6 @@
 # Local MCP access
 
-Verbemo's local MCP service lets a local AI client find saved meetings, read transcripts and summaries, and obtain saved audio. Enable it in the dedicated MCP settings page. The application must remain running; closing its window keeps the service available, and quitting or disabling MCP closes access.
+Verbemo's local MCP service lets a local AI client find saved meetings, read transcripts and summaries, obtain saved audio, and inspect event handlers and webhook deliveries. Enable it in the dedicated MCP settings page. The application must remain running; closing its window keeps the service available, and quitting or disabling MCP closes access.
 
 This guide accompanies issue #63. Runtime acceptance and exact client versions are recorded in the [testing report](testing/2026-10-28-local-mcp.md); a configuration example alone does not establish compatibility.
 
@@ -69,6 +69,48 @@ Open Settings → MCP, add a local server, and use the executable and arguments 
 | `get_meeting_summary` | Markdown pages with stale/provenance information |
 | `get_meeting_audio` | Finalized saved audio and, through the bridge, downloaded local files |
 | `get_settings` | Known effective/saved settings with secrets and hooks redacted |
+| `list_event_actions` | Handler IDs, names, types, events, enabled state, script paths or webhook options, and the current write permission |
+| `list_webhook_deliveries` | Delivery history with IDs, state, time, attempts and result. Optional filters are `handler_id` and `state`. Use `offset` and `limit` (default 20, maximum 100). |
+| `update_event_settings` | Change the script timeout or delivery retention |
+| `preview_event_backfill` | Preview an archive selection without starting a run |
+| `start_event_backfill` | Start the approved preview once |
+| `list_event_backfills` | Run history, counts and pause reasons, optionally by `handler_id` |
+| `get_event_backfill` | Archive deliveries by `run_id`, with `offset` and `limit` |
+| `change_event_backfill` | Control a run or retry a delivery |
+| `create_event_action` | Create a script or webhook, disabled by default |
+| `update_event_action` | Change specified fields of an existing `handler_id` |
+| `delete_event_action` | Remove a handler by `handler_id` |
+| `test_webhook` | POST a synthetic example to a saved webhook by `handler_id`. Returns HTTP status only. |
+| `change_webhook_delivery` | Cancel, expedite, retry or replay a delivery |
+
+## Handler and delivery permissions
+
+**Settings → MCP → Access → Allow handler and delivery changes** is off by default. It controls all write tools, including tests and manual sends. Each call checks the local permission. A denied call returns `permission_denied`. No tool can enable the permission. All clients with the local token share it.
+
+Enable this only for trusted clients. A client can register any local script and arrange to run it with your user permissions when an event occurs. Scripts have the same access to files and system services as other programs you run. Clients can also send meeting data to external servers. Turning write access off prevents further MCP changes. Previously enabled handlers and queued work continue to run.
+
+Create a handler with `kind` (`script` or `webhook`), `name`, a nonempty `events` array and optional boolean `enabled`. For a script provide an absolute local `script` path. For a webhook provide `url` (HTTPS or loopback HTTP). Optional `sections` selects from `metadata`, `details`, `calendar`, `participants`, `transcript`, `speakers` and `summary`. The default is metadata. See [webhook payloads](webhooks.md).
+
+```json
+{"kind":"webhook","name":"Summary QA","events":["summary.ready"],"url":"https://example.invalid/inbox","sections":["metadata","summary"]}
+```
+
+Events are `meeting.created`, `meeting.updated`, `meeting.before_delete`, `audio.saved`, `transcript.ready`, `speakers.ready`, `summary.ready` and `processing.failed`. Updates retain omitted values. To change type, create a new handler.
+
+Use `auth` of `none` (default), `header` or `basic`. For header auth, `field` names the header and `secret` is the complete value. For Basic, `field` is the username and `secret` is the password. Supplying `secret` creates or rotates a credential in the platform store. An existing credential can only be reused with the same URL, auth mode and field. Setting `auth` to `none` clears it. MCP returns `secret_configured`, never the credential, its storage ID, destination URL, request body or response preview. The calling client can see the secret it submits. Use the local editor if the client or its logs must never see it.
+
+For `change_webhook_delivery`, pass `delivery_id` and `operation`. Use `cancel` or `send_now` for waiting deliveries, `retry` for failed or cancelled deliveries and `replay` for delivered ones. Active requests cannot be changed. Sending schedules the existing snapshot against current settings. Check history for the final outcome. Replays can repeat external effects.
+
+The handler list includes `timeout_seconds` and `retention_days`. Pass exactly one to `update_event_settings`. Script timeouts range from 1 to 600 seconds. Retention ranges from 1 to 365 days. Shortening retention can immediately delete old webhook snapshots. The per-handler `backfill_rate` is 1, 5 or 10 archive events per second, or 0 for unlimited. It applies to future runs.
+
+## Sending existing recordings
+
+1. Call `preview_event_backfill` for one enabled `handler_id`. Choose `period` of `day`, `week` (default), `month`, `quarter`, `all` or an ISO timestamp for the first local calendar day. Use `exclude_meeting_ids` to omit meetings. Previously delivered events are excluded unless `repeat_sent` is true. Use `offset` and `limit` to inspect the selection. Only the latest preview remains valid.
+2. Show the user the handler, sections, period, number of meetings and events, and any uncertainty about previous sends. Warn about repeats and script side effects. **Wait for explicit user approval before starting.** MCP clients are responsible for obtaining approval. Verbemo checks the confirmation arguments and does not display a second local prompt.
+3. Call `start_event_backfill` with that `preview_id` and `confirm: true` within five minutes. Empty selections have no usable ID. IDs are single-use. A changed handler, event selection or revision requires another preview. The response gives a `run_id`. As in the UI, [archive delivery](webhooks.md#archive-recovery-and-privacy) captures current data before the first attempt.
+4. Inspect the run and its deliveries with `list_event_backfills` and `get_event_backfill`. For `change_event_backfill` pass `run_id`, `confirm: true` and one `operation` of `pause`, `resume`, `cancel`, `retry_failed`, `retry` (with `delivery_id`) or `redirect` (remaining work after a recipient change). Obtain explicit approval before redirecting or repeating external effects.
+
+## Meeting data
 
 These operations do not transcribe, summarize, rename, migrate, recover, mix, or modify a meeting. Unknown participants stay unknown. A saved stale summary remains available and is marked stale. When an older summary's source version cannot be proven, `source_version_id` is null.
 

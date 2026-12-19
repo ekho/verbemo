@@ -8,7 +8,7 @@ using static Verbemo.Core.Localization.Localized;
 
 namespace Verbemo.App.MCP;
 
-internal sealed record McpUiState(bool Enabled,int Port,bool Readable,string Status,string? ActiveEndpoint);
+internal sealed record McpUiState(bool Enabled,int Port,bool Readable,string Status,string? ActiveEndpoint, bool AllowChanges = false);
 
 internal sealed class McpSettingsView
 {
@@ -16,7 +16,7 @@ internal sealed class McpSettingsView
     private readonly Action<int> savePort;
     private readonly string executable;
     private readonly StackPanel card=new();
-    private readonly CheckBox enabled;
+    private readonly CheckBox enabled, allowChanges;
     private readonly TextBox port=new() { Width=110,HorizontalAlignment=HorizontalAlignment.Left };
     private readonly ComboBox clients=new() { ItemsSource=McpConnectionInstructions.Clients,SelectedIndex=0,HorizontalAlignment=HorizontalAlignment.Stretch };
     private readonly TextBlock status=Ui.Detail(""), selected=Ui.Detail(""), active=Ui.Detail(""), problem=Ui.Status("",Ui.Caution), manual=Ui.Detail("");
@@ -29,7 +29,7 @@ internal sealed class McpSettingsView
     private bool refreshing;
     private string? operationError;
     public FrameworkElement View { get; }
-    public McpSettingsView(Func<McpUiState> state,Action<bool> setEnabled,Action<int> savePort,Func<string?> readToken,Func<Task> rotate,string executable,Action<string>? showError=null)
+    public McpSettingsView(Func<McpUiState> state,Action<bool> setEnabled,Action<int> savePort,Func<string?> readToken,Func<Task> rotate,string executable,Action<string>? showError=null, Action<bool>? setPermission=null)
     {
         this.state=state; this.savePort=savePort; this.executable=executable;
         enabled=Ui.Switch(T("Enable MCP","Включить MCP"));
@@ -43,7 +43,17 @@ internal sealed class McpSettingsView
         var connection=Ui.Group(12,clients,Block(Ui.Heading("MCP URL"),endpoint,()=>Content().Endpoint),Block(commandLabel,command,()=>Content().ConsoleCommand),
             Block(Ui.Heading(T("Agent prompt","Промпт для агента")),prompt,()=>Content().AgentPrompt),manual);
         var token=new McpTokenField(readToken,SetOperationError);
-        var access=Ui.Group(8,Ui.Detail(T("Token for direct HTTP","Токен для прямого HTTP")),token,Ui.Button(T("Copy token","Копировать токен"),token.CopyCurrent),
+        allowChanges = Ui.Switch(T("Allow handler and delivery changes", "Разрешить изменение обработчиков и доставок"));
+        allowChanges.Click += (_,_) =>
+        {
+            if (refreshing) return;
+            try { setPermission?.Invoke(allowChanges.IsChecked == true); }
+            catch { showError(T("Could not save permission", "Не удалось сохранить разрешение")); }
+            Refresh();
+        };
+        var access=Ui.Group(8,allowChanges,Ui.Detail(T("All clients can run arbitrary local scripts with your permissions and send meeting data to external servers.",
+            "Все клиенты смогут запускать любые локальные скрипты с вашими правами и отправлять данные встреч на внешние серверы.")),
+            Ui.Detail(T("Token for direct HTTP","Токен для прямого HTTP")),token,Ui.Button(T("Copy token","Копировать токен"),token.CopyCurrent),
             Ui.Detail(T("Copying inserts the full token","При копировании будет подставлен полный токен")),
             Ui.Button(T("Rotate token","Заменить токен"),async ()=> { try { await rotate(); SetOperationError(null); } catch { SetOperationError(T("Token rotation failed; MCP is closed.","Не удалось заменить токен; MCP закрыт.")); } Refresh(); }),
             Ui.Detail(T("The native bridge reads the token itself. Rotation disconnects active clients.","Нативный мост сам читает токен. Замена токена отключает активных клиентов.")));
@@ -84,7 +94,7 @@ internal sealed class McpSettingsView
         refreshing=true;
         try
         {
-            var current=state(); enabled.IsChecked=current.Enabled; enabled.IsEnabled=current.Readable;
+            var current=state(); allowChanges.IsChecked=current.AllowChanges; allowChanges.IsEnabled=current.Readable; enabled.IsChecked=current.Enabled; enabled.IsEnabled=current.Readable;
             if(current.Port!=lastSavedPort) { lastSavedPort=current.Port; port.Text=lastSavedPort.ToString(CultureInfo.InvariantCulture); }
             if(!current.Enabled) { while(card.Children.Count>1) card.Children.RemoveAt(1); return; }
             if(card.Children.Count==1) { problem.Margin=new Thickness(16,8,16,0); card.Children.Add(problem); card.Children.Add(serverSection); card.Children.Add(connectionSection); card.Children.Add(accessSection); }

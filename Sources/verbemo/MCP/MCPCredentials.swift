@@ -74,6 +74,10 @@ struct MCPCredentials: Sendable {
 }
 
 struct MCPConfiguration: Sendable, Equatable {
+    // Event actions are read live. Saving one must not revoke the request before its reply.
+    func sameSession(as other: Self) -> Bool {
+        raw.filter { $0.key != "event_actions" && $0.key != "event_action_timeout_seconds" } == other.raw.filter { $0.key != "event_actions" && $0.key != "event_action_timeout_seconds" }
+    }
     let raw: [String: MCPJSON]
     let enabled: Bool
     let port: Int

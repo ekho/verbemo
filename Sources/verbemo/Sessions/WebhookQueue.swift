@@ -74,9 +74,19 @@ final class WebhookQueue: Sendable {
 
     var history: [WebhookDelivery] { rows.withLock { Array($0.values) }.sorted { $0.created > $1.created } }
 
-    func change(_ id: UUID, cancel: Bool) throws {
+    func change(_ id: UUID, cancel: Bool, operation: String? = nil) throws {
         try rows.withLock { items in
-            guard var item = items[id], !item.running else { return }
+            guard var item = items[id], !item.running else {
+                if operation != nil { throw MCPFailure(.contentChanged) }
+                return
+            }
+            if let operation {
+                switch (operation, item.state) {
+                case ("cancel", .waiting), ("send_now", .waiting), ("retry", .failed),
+                     ("retry", .cancelled), ("replay", .delivered): break
+                default: throw MCPFailure(.invalidParams)
+                }
+            }
             item.state = cancel ? .cancelled : .waiting
             item.manual = !cancel
             item.next = Date()

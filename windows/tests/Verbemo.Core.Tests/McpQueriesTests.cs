@@ -27,7 +27,7 @@ public sealed class McpQueriesTests
     public void All_tools_leave_every_library_byte_unchanged()
     {
         using var f = new Fixture(); var before = f.Hashes();
-        foreach (var tool in McpContract.Tools) { var args = tool switch { "list_meetings" => new JsonObject(), "search_meetings" => new() { ["query"] = "hello" }, "get_settings" => new() { ["keys"] = new JsonArray("user_name") }, _ => f.Args() }; var result = McpQueries.Call(tool, args, f.Runtime, f.Settings); Assert.NotNull(result); }
+        foreach (var tool in McpContract.LibraryToolsForClients()) { var args = tool switch { "list_meetings" => new JsonObject(), "search_meetings" => new() { ["query"] = "hello" }, "get_settings" => new() { ["keys"] = new JsonArray("user_name") }, _ => f.Args() }; var result = McpQueries.Call(tool, args, f.Runtime, f.Settings); Assert.NotNull(result); }
         Assert.Equal(before, f.Hashes());
     }
 

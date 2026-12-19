@@ -33,7 +33,7 @@ internal static class BackfillDialog
         return $"{n} " + T(n == 1 ? "event" : "events", noun);
     }
 
-    private static async Task<List<BackfillMeeting>> Inventory(string root, EventActionSettings action,
+    internal static async Task<List<BackfillMeeting>> Inventory(string root, EventActionSettings action,
         Func<string, bool> deleting, bool historyUnknown)
     {
         List<BackfillMeeting> meetings = [];

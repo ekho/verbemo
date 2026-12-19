@@ -94,6 +94,7 @@ only values that differ from the defaults. A compact example:
   and unreadable configuration revoke access and active transfers. The
   `verbemo mcp [--output-dir <private-client-directory>]` stdio bridge reads
   these settings; it does not start the app. See [MCP connections](mcp.md).
+- `mcp.allow_event_changes` defaults to `false`. Enabling it allows all authenticated MCP clients to register arbitrary local scripts, configure webhook destinations, send tests and control deliveries. See [handler permissions](mcp.md#handler-and-delivery-permissions).
 - `event_action_timeout_seconds` sets a shared deadline for all actions triggered by one event. The default is 5 seconds. Enter a whole number from 1 to 600 or clear the field to restore the default. Above 20 seconds the application may become unstable. Expired scripts are stopped.
 - `meeting.created` runs when a recording starts or an import is published. `meeting.updated` runs on a saved manual edit, such as a title, speaker assignment, summary instruction, calendar link or fragment selection.
 - `audio.saved` announces readable audio after recording or import, including when transcription is off. `transcript.ready` announces a newly saved transcript version. `speakers.ready` announces the saved speaker labels.

@@ -17,7 +17,8 @@ public sealed class McpFailure(string code) : Exception(code)
 
 public static class McpContract
 {
-    public static readonly string[] Tools = ["list_meetings", "get_meeting", "list_transcript_versions", "get_meeting_transcript", "get_meeting_summary", "search_meetings", "get_meeting_audio", "get_settings"];
+    public static readonly string[] Tools = [..LibraryToolsForClients(), "preview_event_backfill", "start_event_backfill", "list_event_backfills", "get_event_backfill", "change_event_backfill", "list_event_actions", "update_event_settings", "create_event_action", "update_event_action", "delete_event_action", "test_webhook", "list_webhook_deliveries", "change_webhook_delivery"];
+    public static string[] LibraryToolsForClients() => ["list_meetings", "get_meeting", "list_transcript_versions", "get_meeting_transcript", "get_meeting_summary", "search_meetings", "get_meeting_audio", "get_settings"];
     public static readonly string[] Stages = ["transcription", "diarization", "speaker_naming", "summary"];
     public static readonly string[] States = ["pending", "running", "deferred", "failed", "off", "done", "cancelled", "unknown"];
     public const int SoftTextBytes = 65536, HardResponseBytes = 1048576;
@@ -57,7 +58,7 @@ public static class McpContract
     internal static bool Unknown(string? label) => string.IsNullOrEmpty(label) || label == "?" || label.EndsWith(" ?", StringComparison.Ordinal);
 }
 
-internal sealed class McpArguments(JsonObject values)
+public sealed class McpArguments(JsonObject values)
 {
     public string? String(string key, string? fallback = null) => !values.ContainsKey(key) ? fallback : McpContract.Text(values[key]) ?? throw new McpFailure("invalid_params");
     public long? Integer(string key, long? fallback = null, long min = 0, long max = long.MaxValue) { if (!values.ContainsKey(key)) return fallback; var n = McpContract.Integer(values[key], "invalid_params"); if (n < min || n > max) throw new McpFailure("invalid_params"); return n; }

@@ -39,6 +39,14 @@
   builds and testing; retain signed-release preparation. Actual Developer ID
   signing and notarization await the user's own credentials.
 
+## UI and MCP parity
+
+- Every feature available in the application UI must have corresponding MCP
+  tools. When adding or changing a UI workflow, check the equivalent operations
+  on macOS and Windows, update the tool schemas and documentation, and test them.
+- Preserve local authorization and confirmation requirements. A client cannot
+  grant itself permissions or retrieve saved secrets.
+
 ## Windows testing
 
 - The user has connected a Windows computer to Codex for Amanu development and testing. Treat it as an available testing environment, but confirm that the host is online and the project is accessible before relying on it.

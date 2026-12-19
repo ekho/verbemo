@@ -1,0 +1,181 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Verbemo.Core.Configuration;
+using Verbemo.Core.MCP;
+
+namespace Verbemo.App.MCP;
+
+internal sealed class McpActions(AppSettingsStore store, SecretStore secrets, WebhookQueue queue,
+    Action<Action<AppSettings>> update, Func<string,bool>? deleting = null, Action<Guid>? wake = null)
+{
+    private readonly McpArchive archive = new(store, deleting ?? (_ => false), wake);
+    internal void ResetPreview() => archive.Reset();
+    internal record Command(string Description, string[] Required, string[] Optional, bool Writes = true);
+    private static readonly string[] Fields = ["name","events","enabled","script","url","auth","field","secret","sections","backfill_rate"];
+    internal static readonly Dictionary<string,Command> Commands = new()
+    {
+        ["preview_event_backfill"] = new("Preview existing recordings for an enabled handler. Period day, week (default), month, quarter, all or ISO timestamp. No data sent. Review counts and destination with user.", ["handler_id"], ["period", "repeat_sent", "exclude_meeting_ids", "offset", "limit"], false),
+        ["start_event_backfill"] = new("Only after explicit user approval of preview, pass its single-use preview_id and confirm=true within five minutes.", ["preview_id", "confirm"], [], true),
+        ["list_event_backfills"] = new("List archive runs and counts by state.", [], ["handler_id"], false),
+        ["get_event_backfill"] = new("List deliveries in an archive run.", ["run_id"], ["limit", "offset"], false),
+        ["change_event_backfill"] = new("Explicitly confirm pause, resume, cancel, retry_failed, retry (delivery_id) or redirect (remaining events to changed recipient).", ["run_id", "operation", "confirm"], ["delivery_id"], true),
+        ["list_event_actions"] = new("List scripts and webhooks without credentials or URLs.", [], [], false),
+        ["update_event_settings"] = new("Set exactly one of timeout_seconds (1–600) or retention_days (1–365, expires old deliveries immediately).", [], ["timeout_seconds","retention_days"]),
+        ["create_event_action"] = new("Create script (absolute script path) or webhook (url, auth none/header/basic, field header or username, write-only secret, sections). Disabled by default.",
+            ["kind","name","events"], Fields[2..]),
+        ["update_event_action"] = new("Patch a handler. Omit secret to keep it on unchanged destination and auth. Supply secret to rotate.", ["handler_id"], Fields),
+        ["delete_event_action"] = new("Delete a handler and its credential.", ["handler_id"], []),
+        ["test_webhook"] = new("POST synthetic data to a saved webhook. Returns status only.", ["handler_id"], []),
+        ["list_webhook_deliveries"] = new("List delivery history, newest first.", [], ["handler_id","state","limit","offset"], false),
+        ["change_webhook_delivery"] = new("Use operation cancel, send_now, retry or replay.", ["delivery_id","operation"], [])
+    };
+    private static McpFailure Invalid() => new("invalid_params");
+    internal static JsonObject Project(EventActionSettings item)
+    {
+        var result = new JsonObject { ["handler_id"] = item.Id.ToString(), ["name"] = item.Name,
+            ["backfill_rate"] = item.BackfillRate, ["enabled"] = item.Enabled, ["events"] = JsonSerializer.SerializeToNode(item.Events),
+            ["kind"] = item.Webhook is null ? "script" : "webhook" };
+        if (item.Webhook is { } hook)
+        {
+            result["auth"] = hook.Auth;
+            result["field"] = hook.Field;
+            result["secret_configured"] = hook.Credential.HasValue;
+            result["sections"] = JsonSerializer.SerializeToNode(item.BackfillSections);
+        }
+        else result["script"] = item.Script;
+        return result;
+    }
+
+    internal static EventActionSettings Patch(JsonObject values, EventActionSettings? previous, Func<string,Guid> save)
+    {
+        var args = new McpArguments(values);
+        var item = previous ?? new EventActionSettings { Enabled = false };
+        if (args.Integer("backfill_rate", null, 0, 10) is long rate)
+            item.BackfillRate = rate is 0 or 1 or 5 or 10 ? (int)rate : throw Invalid();
+        item.Name = (args.String("name") ?? item.Name).Trim();
+        if (args.Strings("events") is { } events) item.Events = [..events];
+        if (values.ContainsKey("enabled"))
+            item.Enabled = values["enabled"] is JsonValue flag && flag.TryGetValue<bool>(out var b) ? b : throw Invalid();
+        if (item.Name.Length == 0 || item.Events.Count == 0 || item.Events.Distinct().Count() != item.Events.Count ||
+            item.Events.Any(e => e is not ("meeting.created" or "meeting.updated" or "meeting.before_delete" or "summary.ready"
+                or "audio.saved" or "transcript.ready" or "speakers.ready" or "processing.failed"))) throw Invalid();
+        if (args.Choice("kind", ["script","webhook"], item.Webhook is null ? "script" : "webhook") == "script")
+        {
+            args.Keys(["handler_id","kind","name","events","enabled","script","backfill_rate"]);
+            item.Script = args.String("script") ?? item.Script;
+            if (!Path.IsPathFullyQualified(item.Script) || item.Script[1] != ':' || item.Script.Contains('\0')) throw Invalid();
+            return item;
+        }
+        if (values.ContainsKey("script")) throw Invalid();
+        var old = item.Webhook;
+        var hook = old ?? new WebhookSettings(Guid.NewGuid(), "");
+        hook = hook with { Url = args.String("url") ?? hook.Url, Auth = args.String("auth") ?? hook.Auth,
+                           Field = args.String("field") ?? hook.Field };
+        if (args.Strings("sections") is { } keys)
+        {
+            if (keys.Length == 0 || keys.Except(["metadata","details","calendar","participants","transcript","speakers","summary"]).Any()) throw Invalid();
+            hook = hook with { Metadata = keys.Contains("metadata"), Details = keys.Contains("details"),
+                Calendar = keys.Contains("calendar"), Participants = keys.Contains("participants"),
+                Transcript = keys.Contains("transcript"), Speakers = keys.Contains("speakers"), Summary = keys.Contains("summary") };
+        }
+        if (hook.Endpoint is null || !WebhookClient.ValidAuth(hook)) throw Invalid();
+        var secret = args.String("secret");
+        if (hook.Auth == "none")
+        {
+            if (secret != null) throw Invalid();
+            hook = hook with { Credential = null };
+        }
+        else if (secret != null)
+        {
+            if (string.IsNullOrWhiteSpace(secret) || secret.IndexOfAny(['\r','\n']) >= 0) throw Invalid();
+            hook = hook with { Credential = save(secret) };
+        }
+        else if (old?.Credential == null || old.Url != hook.Url || old.Field != hook.Field || old.Auth != hook.Auth) throw Invalid();
+        item.Webhook = hook;
+        return item;
+    }
+
+    internal async Task<JsonObject> Call(string name, JsonObject values, CancellationToken token)
+    {
+        var command = Commands[name];
+        var config = McpController.ReadConfiguration(store);
+        var settings = config.Settings;
+        if (command.Writes && !settings.Mcp.AllowEventChanges) throw new McpFailure("permission_denied");
+        token.ThrowIfCancellationRequested();
+        var args = new McpArguments(values);
+        args.Keys(command.Required.Concat(command.Optional));
+        if (!command.Required.All(values.ContainsKey)) throw Invalid();
+        Guid Id(string key) => Guid.TryParse(args.String(key), out var id) ? id : throw Invalid();
+        Guid? handler = values.ContainsKey("handler_id") ? Id("handler_id") : null;
+        if (name.Contains("event_backfill", StringComparison.Ordinal))
+            return await archive.Call(name, values, settings, token).ConfigureAwait(false);
+        switch (name)
+        {
+            case "update_event_settings":
+                if (values.Count != 1) throw Invalid();
+                if (args.Integer("timeout_seconds", null, 1, 600) is long seconds)
+                    update(next => next.EventActionTimeoutSeconds = (int)seconds);
+                else if (args.Integer("retention_days", null, 1, 365) is long days)
+                    queue.Retention = (int)days;
+                return new() { ["ok"] = true };
+            case "list_webhook_deliveries":
+                var state = args.Choice("state", ["waiting","delivered","failed","cancelled"]);
+                var rows = queue.History().Where(r => (handler == null || handler == r.Handler) && (state == null || state == r.State)).ToArray();
+                var items = rows.Skip((int)args.Integer("offset",0,0,int.MaxValue)!.Value).Take((int)args.Integer("limit",20,1,100)!.Value)
+                    .Select(r => new { delivery_id = r.Id, handler_id = r.Handler, @event = r.Event, state = r.State,
+                        running = queue.IsActive(r.Id), attempts = r.Attempts, created = r.Created, next_attempt = r.State == "waiting" && !queue.IsActive(r.Id) ? r.Next : (DateTimeOffset?)null, result = r.Result });
+                return new() { ["total"] = rows.Length, ["items"] = JsonSerializer.SerializeToNode(items) };
+            case "change_webhook_delivery":
+                var op = args.Choice("operation", ["cancel","send_now","retry","replay"]) ?? throw Invalid();
+                if (!queue.Change(Id("delivery_id"), op == "cancel", op)) throw new McpFailure("content_changed");
+                return new() { ["ok"] = true };
+            case "list_event_actions":
+                return new() { ["items"] = new JsonArray(settings.EventActions.Select(Project).ToArray()),
+                    ["timeout_seconds"] = settings.EventActionTimeoutSeconds is >= 1 and <= 600 ? settings.EventActionTimeoutSeconds : 5,
+                    ["retention_days"] = queue.Retention, ["allow_event_changes"] = settings.Mcp.AllowEventChanges };
+            case "test_webhook":
+                var target = settings.EventActions.SingleOrDefault(a => a.Id == handler);
+                if (target?.Webhook is not { } hook || target.Events.Count == 0) throw Invalid();
+                var body = WebhookClient.Snapshot(hook, target.Events[0], Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow,
+                    Path.GetTempPath(), Path.GetTempPath(), test: true);
+                var response = await WebhookClient.Post(hook, body).ConfigureAwait(false);
+                return new() { ["status"] = response.Code };
+        }
+        Guid? fresh = null, remove = null;
+        JsonObject result = new() { ["ok"] = true };
+        try
+        {
+            update(next =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (!next.Mcp.AllowEventChanges) throw new McpFailure("permission_denied");
+                var actions = next.EventActions;
+                var previous = actions.SingleOrDefault(a => a.Id == handler);
+                if (handler != null && previous == null) throw Invalid();
+                var old = previous?.Webhook?.Credential;
+                if (name == "delete_event_action") actions.Remove(previous!);
+                else
+                {
+                    var item = Patch(values, previous, secret =>
+                    {
+                        var id = Guid.NewGuid();
+                        secrets.Set(WebhookClient.Key(id), secret);
+                        fresh = id;
+                        return id;
+                    });
+                    if (previous == null) actions.Add(item);
+                    result = Project(item);
+                }
+                if (old != null && !actions.Any(a => a.Webhook?.Credential == old)) remove = old;
+            });
+        }
+        catch
+        {
+            if (fresh is Guid failed) secrets.Set(WebhookClient.Key(failed), null);
+            throw;
+        }
+        if (remove is Guid obsolete) secrets.Set(WebhookClient.Key(obsolete), null);
+        return result;
+    }
+}

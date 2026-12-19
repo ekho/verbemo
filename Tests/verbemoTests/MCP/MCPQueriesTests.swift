@@ -332,7 +332,7 @@ import Darwin
     @Test func exactSharedResponseKeysAndErrorCodes() throws {
         let root = try fixture(), meeting = try id(root), fixture = try contract()
         let settings = MCPSettings(raw: [:], effective: [:], applied: [:], secretConfigured: [:])
-        for tool in MCPContract.tools {
+        for tool in MCPContract.libraryTools {
             var args: [String: MCPJSON] = [:]
             if tool != "list_meetings", tool != "search_meetings", tool != "get_settings" { args["meeting_id"] = .string(meeting) }
             if tool == "search_meetings" { args["query"] = .string("hello") }

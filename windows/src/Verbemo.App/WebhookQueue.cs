@@ -147,11 +147,14 @@ internal sealed class WebhookQueue
 
     internal bool IsActive(Guid id) { lock (rows) return active.Contains(id); }
 
-    internal bool Change(Guid id, bool cancel)
+    internal bool Change(Guid id, bool cancel, string? operation = null)
     {
         lock (rows)
         {
             if (active.Contains(id) || !rows.TryGetValue(id, out var item)) return false;
+            if (operation != null && (operation, item.State) is not
+                (("cancel" or "send_now", "waiting") or ("retry", "failed" or "cancelled") or ("replay", "delivered")))
+                throw new Verbemo.Core.MCP.McpFailure("invalid_params");
             try { Save(item with { State = cancel ? "cancelled" : "waiting", Manual = !cancel, Next = DateTimeOffset.UtcNow }); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
             return true;

@@ -100,7 +100,7 @@ import enum MCP.Version
         #expect(try MCPCredentials(home: home).read() != old)
         for _ in 0..<200 where controller.listeningAddress == nil { try await Task.sleep(for: .milliseconds(5)) }
         let token = try #require(try MCPCredentials(home: home).read())
-        #expect(try await wire(port: 55296, token: token)["result"]?["tools"]?.array?.count == 8)
+        #expect(try await wire(port: 55296, token: token)["result"]?["tools"]?.array?.count == MCPContract.tools.count)
         try Data("broken".utf8).write(to: home.configFile)
         // No config watcher refresh: each request must notice valid → corrupt itself.
         do { _ = try await wire(port: 55296, token: token); Issue.record("Corrupt config admitted a request") } catch { }
@@ -108,6 +108,27 @@ import enum MCP.Version
         #expect(try String(contentsOf: home.configFile, encoding: .utf8) == "broken")
         let begin = Date(); await controller.stop()
         #expect(Date().timeIntervalSince(begin) < 2.2)
+    }
+    @Test @MainActor func handlerWritesSurviveResponseGate() async throws {
+        let root = try fixture(), home = Home.current
+        try FileManager.default.createDirectory(at: home.configDirectory, withIntermediateDirectories: true)
+        try Data(#"{"mcp":{"enabled":true,"port":55315,"allow_event_changes":true}}"#.utf8).write(to: home.configFile)
+        let controller = MCPController(home: home, snapshot: { .init(root: root) })
+        controller.setEnabled(true)
+        for _ in 0..<200 where controller.listeningAddress == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let token = try #require(try MCPCredentials(home: home).read())
+        let args: MCPJSON = .object(["kind": .string("webhook"), "name": .string("Synthetic"),
+            "events": .array([.string("summary.ready")]), "url": .string("https://example.invalid/hidden")])
+        let created = try await wire(port: 55315, token: token, method: "tools/call",
+            params: .object(["name": .string("create_event_action"), "arguments": args]))
+        let item = try #require(created["result"]?["structuredContent"])
+        #expect(item["handler_id"] != nil)
+        #expect(item["url"] == nil)
+        controller.refresh()
+        let list = try await wire(port: 55315, token: token, method: "tools/call",
+            params: .object(["name": .string("list_event_actions")]))
+        #expect(list["result"]?["structuredContent"]?["items"] == .array([item]))
+        await controller.stop()
     }
     private func wire(port: Int, token: String, method: String = "tools/list", params: MCPJSON? = nil, id: MCPJSON = .int(1)) async throws -> MCPJSON {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/mcp")!)
@@ -140,8 +161,9 @@ import enum MCP.Version
         let listed = try await wire(port: 55292, token: token)
         #expect(listed["result"]?["tools"]?.array?.compactMap { $0["name"]?.string } == MCPContract.tools)
         for tool in listed["result"]?["tools"]?.array ?? [] {
-            #expect(tool["annotations"]?["readOnlyHint"] == .bool(true))
-            #expect(tool["annotations"]?["destructiveHint"] == .bool(false))
+            let writes = MCPActions.commands.contains { $0.name == tool["name"]?.string && $0.writes }
+            #expect(tool["annotations"]?["readOnlyHint"] == .bool(!writes))
+            #expect(tool["annotations"]?["destructiveHint"] == .bool(writes))
         }
         let unknown = try await wire(port: 55292, token: token, method: "unknown")
         #expect(unknown["error"]?["code"] == .int(-32601))
@@ -531,7 +553,7 @@ import enum MCP.Version
         send(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
         var response = Data(), byte: UInt8 = 0
         while Darwin.read(output[0], &byte, 1) == 1, byte != 10 { response.append(byte) }
-        #expect(try MCPJSON.parse(response)["result"]?["tools"]?.array?.count == 8)
+        #expect(try MCPJSON.parse(response)["result"]?["tools"]?.array?.count == MCPContract.tools.count)
         #expect(!String(decoding: response, as: UTF8.self).contains(token))
         send(#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_meeting"}}"#)
         for _ in 0..<200 where entered.count < 1 { try await Task.sleep(for: .milliseconds(5)) }

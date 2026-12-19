@@ -343,6 +343,8 @@ public sealed class EventActionSettings
 
 public sealed class McpSettingsOptions
 {
+    [JsonPropertyName("allow_event_changes")]
+    public bool AllowEventChanges { get; set; }
     [JsonPropertyName("enabled")]
     public bool Enabled { get; set; }
     [JsonPropertyName("port")]
