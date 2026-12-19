@@ -1,0 +1,39 @@
+name: Recheck affected pull requests
+on:
+  push:
+    branches: [master]
+    paths-ignore: ['flutter_studio/**']
+
+permissions:
+  contents: read
+  statuses: write
+
+jobs:
+  plan:
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_merge.py plan
+  recheck:
+    needs: plan
+    if: needs.plan.outputs.matrix != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      merge: ${{ matrix.pr.merge }}
+      head: ${{ matrix.pr.head }}
+      number: ${{ matrix.pr.number }}

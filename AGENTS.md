@@ -28,7 +28,8 @@
   limits. No own public release is established by source changes or local builds.
   Historical manifests under `docs/history/` are provenance, not active routes.
 - Merges to `master` automatically prepare a version from Conventional Commits,
-  build/test both platforms at the version commit, and publish the complete
+  verify PR evidence or run affected tests per `docs/ci.md`, build both
+  platforms at the version commit, and publish the complete
   preview as a GitHub prerelease. Published macOS previews use the persistent
   self-signed certificate pinned in `Packaging/preview-signing.pem`; PR builds
   remain ad-hoc and Windows previews remain unsigned. Previews must never become `latest`

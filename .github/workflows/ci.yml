@@ -1,8 +1,14 @@
 name: CI
 
 on:
-  push:
-    branches: [master]
+  workflow_call:
+    inputs:
+      merge:
+        type: string
+      head:
+        type: string
+      number:
+        type: number
   workflow_dispatch:
   pull_request:
     branches: [master]
@@ -11,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ inputs.number || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -32,13 +38,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.merge || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify source checkout
         shell: bash
         env:
-          EXPECTED_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_SOURCE_COMMIT: ${{ inputs.merge || github.sha }}
         run: |
           actual=$(git rev-parse HEAD)
           shallow=$(git rev-parse --is-shallow-repository)
@@ -50,6 +56,8 @@ jobs:
           python-version: '3.12'
       - name: Select affected checks
         id: changes
+        env:
+          CI_MERGE: ${{ inputs.merge || (github.event_name == 'pull_request' && github.sha) || '' }}
         run: python3 scripts/ci_changes.py
       - name: Full independent product guard
         run: python3 Tests/scripts/test_independent_product.py --all
@@ -63,13 +71,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.merge || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify source checkout
         shell: bash
         env:
-          EXPECTED_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_SOURCE_COMMIT: ${{ inputs.merge || github.sha }}
         run: |
           actual=$(git rev-parse HEAD)
           shallow=$(git rev-parse --is-shallow-repository)
@@ -120,13 +128,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.merge || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify source checkout
         shell: bash
         env:
-          EXPECTED_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_SOURCE_COMMIT: ${{ inputs.merge || github.sha }}
         run: |
           actual=$(git rev-parse HEAD)
           shallow=$(git rev-parse --is-shallow-repository)
@@ -177,13 +185,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.merge || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify source checkout
         shell: bash
         env:
-          EXPECTED_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_SOURCE_COMMIT: ${{ inputs.merge || github.sha }}
         run: |
           actual=$(git rev-parse HEAD)
           shallow=$(git rev-parse --is-shallow-repository)
@@ -215,13 +223,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.merge || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify source checkout
         shell: pwsh
         env:
-          EXPECTED_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_SOURCE_COMMIT: ${{ inputs.merge || github.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
           $actual = git rev-parse HEAD
@@ -263,13 +271,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.merge || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify source checkout
         shell: pwsh
         env:
-          EXPECTED_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_SOURCE_COMMIT: ${{ inputs.merge || github.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
           $actual = git rev-parse HEAD
@@ -323,12 +331,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.merge || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify source checkout
         env:
-          EXPECTED_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_SOURCE_COMMIT: ${{ inputs.merge || github.sha }}
         run: |
           actual=$(git rev-parse HEAD)
           shallow=$(git rev-parse --is-shallow-repository)
@@ -346,6 +354,9 @@ jobs:
 
   result:
     name: CI result
+    permissions:
+      contents: read
+      statuses: write
     if: always()
     needs: [changes, checks, test, windows, macos-build, windows-build, preview]
     runs-on: ubuntu-latest
@@ -362,3 +373,29 @@ jobs:
               print(f"{name}: {job['result']}")
           sys.exit(any(job['result'] not in ('success', 'skipped') for job in results.values()))
           PYTHON
+      - name: Record integration result on the PR head
+        if: >-
+          !cancelled() && (inputs.merge || (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.number || github.event.pull_request.number }}
+          HEAD_SHA: ${{ inputs.head || github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ inputs.merge || github.sha }}
+          RECHECK: ${{ inputs.merge }}
+          RESULT: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          commit=$(gh api "$repo/git/commits/$MERGE_SHA")
+          test "$(jq -r '.parents[1].sha' <<< "$commit")" = "$HEAD_SHA"
+          tree=$(jq -er '.tree.sha' <<< "$commit")
+          if [ -n "$RECHECK" ]; then
+            latest=$(gh api "$repo/commits/$HEAD_SHA/status" --jq '.statuses[] | select(.context == "Verbemo integration") | .description')
+            test "$latest" = "Checking $GITHUB_RUN_ID" || exit 1
+          fi
+          state=failure
+          if [ "$RESULT" = success ]; then state=success; fi
+          gh api "$repo/statuses/$HEAD_SHA" -f context='Verbemo integration' -f state="$state" \
+            -f description="PR $PR tree $tree" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent

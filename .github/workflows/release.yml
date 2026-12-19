@@ -3,6 +3,7 @@ name: Verbemo release
 on:
   push:
     branches: [master]
+    paths-ignore: ['flutter_studio/**']
   workflow_dispatch:
     inputs:
       ref:
@@ -36,12 +37,45 @@ concurrency:
   queue: max
 
 jobs:
+  evidence:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      statuses: read
+    outputs:
+      verified: ${{ steps.check.outputs.verified }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_merge.py verified
+
+  validate:
+    needs: evidence
+    if: needs.evidence.outputs.verified != 'true'
+    permissions:
+      contents: read
+      statuses: write
+    uses: ./.github/workflows/ci.yml
+
   resolve:
-    if: inputs.operation != 'resume'
+    needs: [evidence, validate]
+    if: >-
+      always() && !cancelled() && inputs.operation != 'resume' &&
+      (github.event_name != 'push' || (needs.evidence.result == 'success' &&
+      (needs.evidence.outputs.verified == 'true' || needs.validate.result == 'success')))
     permissions:
       contents: write
     runs-on: ubuntu-latest
     outputs:
+      tested: ${{ steps.tested.outputs.tested }}
       source_commit: ${{ steps.source.outputs.source_commit }}
       version: ${{ steps.source.outputs.version }}
       build_number: ${{ steps.source.outputs.build_number }}
@@ -92,6 +126,13 @@ jobs:
             git push origin HEAD:refs/heads/master
           fi
           git checkout --detach "$SOURCE_COMMIT"
+      - id: tested
+        if: github.event_name == 'push' && steps.version.outputs.created == 'true'
+        run: |
+          if [ "$(git rev-parse HEAD^)" = "$GITHUB_SHA" ] &&
+             git diff --quiet HEAD^ HEAD -- . ':!VERSION' ':!CHANGELOG.md' ':!docs/release-notes-verbemo-v*.md'; then
+            echo 'tested=true' >> "$GITHUB_OUTPUT"
+          fi
       - id: source
         if: steps.version.outputs.release != 'false'
         env:
@@ -123,10 +164,13 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Test source without signing credentials
+      - name: Prepare build dependencies
         run: |
           python3 -m pip install --require-hashes -r Packaging/dmg/requirements.txt
           make verify-localvqe
+      - name: Test source without signing credentials
+        if: needs.resolve.outputs.tested != 'true'
+        run: |
           set -o pipefail
           VERBEMO_REQUIRE_LOCALVQE=1 swift test --no-parallel 2>&1 | tee "$RUNNER_TEMP/swift-tests.log"
           grep -Eq '^✔ Test run with [0-9]+ tests? (in [0-9]+ suites? )?passed after ' "$RUNNER_TEMP/swift-tests.log"
@@ -236,7 +280,8 @@ jobs:
           RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
           SOURCE_COMMIT: ${{ needs.resolve.outputs.source_commit }}
         run: |
-          & windows/scripts/Build-Release.ps1 -Version $env:RELEASE_VERSION -SourceCommit $env:SOURCE_COMMIT -OutputDirectory (Join-Path $env:RUNNER_TEMP 'windows-artifacts') -Development
+          $tested = '${{ needs.resolve.outputs.tested }}' -eq 'true'
+          & windows/scripts/Build-Release.ps1 -Version $env:RELEASE_VERSION -SourceCommit $env:SOURCE_COMMIT -OutputDirectory (Join-Path $env:RUNNER_TEMP 'windows-artifacts') -Development -SkipTests:$tested
       - name: Build signed Windows artifacts with temporary own credentials
         if: needs.resolve.outputs.prerelease != 'true'
         shell: pwsh
